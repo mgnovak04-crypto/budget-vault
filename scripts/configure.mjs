@@ -3,8 +3,10 @@
 //   SUPABASE_URL              e.g. https://abcdefghijklmnop.supabase.co
 //   SUPABASE_PUBLISHABLE_KEY  the publishable (or legacy "anon") key - never the secret key
 // If they are missing the app still deploys and shows a "not connected yet" page.
+// It also gives the scripts and stylesheet versioned URLs (see below).
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 
 let url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 let key = (process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
@@ -41,9 +43,49 @@ await writeFile(new URL('../app/config.js', import.meta.url), `// Generated at d
 export default Object.freeze(${JSON.stringify({ supabaseUrl: url, supabasePublishableKey: key }, null, 2)});
 `);
 
-const indexUrl = new URL('../app/index.html', import.meta.url);
-const html = await readFile(indexUrl, 'utf8');
+// GitHub Pages lets browsers reuse files for up to 10 minutes. Without versioned
+// URLs a page loaded just after a deploy can mix old and new files, or keep running
+// an old copy (an emailed sign-in link once opened the old "not connected" page
+// this way). The version is a hash of the deployed files, so it changes exactly
+// when something does, including the settings written above.
+const appRoot = new URL('../app/', import.meta.url);
+const hash = createHash('sha256');
+for (const name of (await readdir(appRoot, { recursive: true })).sort()) {
+  if (name === 'index.html') continue;
+  let content;
+  try {
+    content = await readFile(new URL(name, appRoot));
+  } catch {
+    continue; // a directory
+  }
+  hash.update(`${name}\0`).update(content).update('\0');
+}
+const version = hash.digest('hex').slice(0, 12);
+
+// Every relative import gets ?v=..., so a new page never loads a cached module.
+const jsRoot = new URL('js/', appRoot);
+const relativeImport = /(\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.\.?\/[^'"?]+?\.js)\2/g;
+const anyRelativeImport = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.\.?\/[^'"]*)\1/g;
+for (const name of await readdir(jsRoot, { recursive: true })) {
+  if (!name.endsWith('.js')) continue;
+  const fileUrl = new URL(name, jsRoot);
+  const source = await readFile(fileUrl, 'utf8');
+  const versioned = source.replace(relativeImport, `$1$2$3?v=${version}$2`);
+  for (const [, , specifier] of versioned.matchAll(anyRelativeImport)) {
+    if (!specifier.endsWith(`.js?v=${version}`)) fail(`app/js/${name}: could not version the import "${specifier}".`);
+  }
+  await writeFile(fileUrl, versioned);
+}
+
+const indexUrl = new URL('index.html', appRoot);
+let html = await readFile(indexUrl, 'utf8');
 if (!html.includes('__SUPABASE_ORIGIN__')) fail('The CSP placeholder is missing from app/index.html.');
-await writeFile(indexUrl, html.replaceAll('__SUPABASE_ORIGIN__', url));
+html = html.replaceAll('__SUPABASE_ORIGIN__', url);
+for (const asset of ['src="js/main.js"', 'href="css/styles.css"']) {
+  if (!html.includes(asset)) fail(`app/index.html no longer contains ${asset}.`);
+  html = html.replace(asset, asset.replace(/"$/, `?v=${version}"`));
+}
+await writeFile(indexUrl, html);
 
 console.log(url ? `Configured for ${url}` : 'No Supabase settings yet - the site will show its setup page.');
+console.log(`Asset version ${version}`);
