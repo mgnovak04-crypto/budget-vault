@@ -130,7 +130,7 @@
 /* ---------- Base ---------- */
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
 body {
   margin: 0;
   background: var(--page);
@@ -249,8 +249,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .topbar h1 { font-size: 1.2rem; }
 .topbar .spacer { flex: 1; }
 .page { width: 100%; max-width: 1180px; padding: 24px 28px 72px; }
-.menu-btn { display: none !important; }
+.dev-callout { margin: 16px 28px 0; }
+.tabbar { display: none; }
 
+/* Phones and small tablets: the sidebar becomes a drawer (opened from "More")
+   and a tab bar sits at the bottom, clear of the iPhone home indicator. The
+   env(safe-area-inset-*) values keep content out from under the notch, the
+   Dynamic Island and the home indicator (index.html uses viewport-fit=cover). */
 @media (max-width: 860px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
@@ -259,11 +264,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
     width: 280px;
     max-width: 86vw;
     z-index: 40;
+    padding-top: max(18px, env(safe-area-inset-top));
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
+    padding-left: max(12px, env(safe-area-inset-left));
     transform: translateX(-105%);
-    transition: transform 0.2s ease;
+    /* Hidden once it has slid away, so VoiceOver and the keyboard skip it. */
+    visibility: hidden;
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
     box-shadow: var(--shadow);
   }
-  .shell.nav-open .sidebar { transform: none; }
+  .shell.nav-open .sidebar { transform: none; visibility: visible; transition: transform 0.2s ease; }
   .shell.nav-open .scrim {
     display: block;
     position: fixed;
@@ -271,9 +281,55 @@ button, input, select, textarea { font: inherit; color: inherit; }
     z-index: 35;
     background: rgba(0, 0, 0, 0.4);
   }
-  .menu-btn { display: inline-grid !important; }
-  .topbar { padding: 8px 16px; min-height: 56px; flex-wrap: wrap; }
-  .page { padding: 16px 16px 80px; }
+  .topbar {
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  }
+  .page {
+    padding: 16px max(16px, env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .dev-callout { margin: 16px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
+  .tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: 2px max(4px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(4px, env(safe-area-inset-left));
+    background: var(--surface);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border);
+  }
+  .tabbar a, .tabbar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
+    min-height: 52px;
+    padding: 6px 1px 4px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--muted);
+    font: 600 0.625rem/1.15 var(--font);
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .tabbar span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabbar svg { width: 22px; height: 22px; flex: none; }
+  .tabbar [aria-current="page"], .tabbar .active { color: var(--link); }
+  .tabbar a:active, .tabbar button:active { background: var(--surface-2); }
+}
+/* iPhones set to Display Zoom are 320 points wide. */
+@media (max-width: 359px) {
+  .tabbar a, .tabbar button { font-size: 0.56rem; }
 }
 
 /* ---------- Generic building blocks ---------- */
@@ -339,6 +395,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-sm { min-height: 30px; padding: 0 10px; font-size: 0.85rem; }
 .btn-block { width: 100%; }
 .btn[disabled] { opacity: 0.55; cursor: not-allowed; }
+.btn:active:not([disabled]) { background: var(--surface-2); }
+.btn-primary:active:not([disabled]) { background: var(--accent-hover); }
+.btn-danger-solid:active:not([disabled]) { background: #b32f2f; }
+@media (max-width: 640px) {
+  /* Long labels wrap instead of running off a narrow screen. */
+  .btn { white-space: normal; text-align: center; line-height: 1.25; padding-top: 6px; padding-bottom: 6px; }
+}
 .link-btn {
   border: 0; background: none; padding: 0; color: var(--link);
   cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
@@ -384,8 +447,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .form-error { color: var(--critical-ink); font-size: 0.88rem; }
 .form-error:empty { display: none; }
 .password-wrap { position: relative; }
-.password-wrap .input { padding-right: 44px; }
-.password-wrap .icon-btn { position: absolute; right: 2px; top: 2px; }
+.password-wrap .input { padding-right: 48px; }
+.password-wrap .icon-btn { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); }
+
+/* Touch screens: finger-sized targets (about 44 px, as Apple recommends), and
+   16 px text in fields so iPhone Safari doesn't zoom the page when one is tapped. */
+@media (pointer: coarse) {
+  .btn { min-height: 44px; }
+  .btn-sm { min-height: 38px; }
+  .icon-btn { width: 44px; height: 44px; }
+  .input, .select, .textarea { min-height: 44px; font-size: 16px; }
+  .input-sm { min-height: 40px; }
+  .check { padding: 4px 0; }
+  .check input { width: 20px; height: 20px; margin-top: 1px; }
+  .nav a { padding: 11px 12px; }
+  .segmented span { padding: 9px 14px; }
+}
 
 .segmented {
   display: inline-flex;
@@ -437,6 +514,46 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .table tr.clickable:hover td { background: var(--surface-2); }
 .table tr.excluded td { opacity: 0.55; }
 .table .actions { text-align: right; white-space: nowrap; width: 1%; }
+@media (max-width: 860px) {
+  /* Wide tables scroll sideways on a phone; the first column stays put so you
+     always know which row you're reading. */
+  .table-wrap > .table:not(.review) th:first-child,
+  .table-wrap > .table:not(.review) td:first-child {
+    position: sticky;
+    /* -4px: stick over .table-wrap's 4px side padding too, so nothing that
+       scrolls underneath peeks out to the left of the pinned column. */
+    left: -4px;
+    z-index: 1;
+    background: var(--surface);
+    box-shadow: inset -1px 0 0 var(--border);
+  }
+}
+
+/* Import review: on a phone each transaction becomes a small card - description
+   and amount on top, then the date and reason, then the category picker. */
+@media (max-width: 640px) {
+  .table.review thead { display: none; }
+  .table.review, .table.review tbody { display: block; }
+  .table.review tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "box desc amt" "box date date" "box cat cat";
+    column-gap: 12px;
+    row-gap: 2px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .table.review tbody tr:last-child { border-bottom: 0; }
+  .table.review td { display: block; padding: 0; border: 0; }
+  .table.review .c-box { grid-area: box; padding-top: 1px; }
+  .table.review .c-box input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+  .table.review .c-desc { grid-area: desc; font-weight: 560; overflow-wrap: anywhere; }
+  .table.review .c-desc .tiny { font-weight: 400; }
+  .table.review .c-amt { grid-area: amt; text-align: right; font-weight: 600; }
+  .table.review .c-date { grid-area: date; color: var(--muted); }
+  .table.review .c-cat { grid-area: cat; margin-top: 8px; }
+  .table.review .c-cat .select { width: 100%; }
+}
 
 .list { display: flex; flex-direction: column; }
 .list-item {
@@ -504,9 +621,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   min-width: 0;
+  container-type: inline-size;
 }
 .stat-label { font-size: 0.85rem; color: var(--ink-2); }
-.stat-value { font-size: 1.45rem; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+/* The number shrinks with its tile (cqi = 1% of the tile's width), so amounts
+   like "-41 899,36 kr" stay on one line in the two-column layout on a phone. */
+.stat-value { font-size: 1.45rem; font-size: clamp(1rem, 12cqi, 1.45rem); font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .stat { padding: 14px; } }
 .stat-sub { font-size: 0.8rem; color: var(--muted); }
 .hero {
   display: grid;
@@ -515,9 +636,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
   align-items: center;
 }
 @media (max-width: 760px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+.hero > * { min-width: 0; container-type: inline-size; }
 .hero-label { font-size: 0.92rem; color: var(--ink-2); font-weight: 560; }
-.hero-value { font-size: 3rem; font-weight: 680; letter-spacing: -0.02em; line-height: 1.1; margin: 4px 0 6px; overflow-wrap: anywhere; }
-@media (max-width: 560px) { .hero-value { font-size: 2.5rem; } }
+.hero-value { font-size: 3rem; font-size: clamp(1.75rem, 11.5cqi, 3rem); font-weight: 680; letter-spacing: -0.02em; line-height: 1.1; margin: 4px 0 6px; overflow-wrap: anywhere; }
 
 .meter { height: 8px; border-radius: 999px; background: var(--meter-track); overflow: hidden; }
 .meter > span { display: block; height: 100%; border-radius: 999px; background: var(--series-1); }
@@ -582,7 +703,7 @@ details.disclosure[open] > summary { margin-bottom: 8px; }
 .chart .gridline { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
 .chart .baseline { stroke: var(--baseline); stroke-width: 1; shape-rendering: crispEdges; }
 .chart .crosshair { stroke: var(--baseline); stroke-width: 1; }
-.chart .hit { fill: transparent; cursor: default; }
+.chart .hit { fill: transparent; cursor: default; touch-action: pan-y; }
 .chart .mark-dim { opacity: 0.45; }
 .chart .ref-line { stroke: var(--ink-2); stroke-width: 1; }
 .chart .ref-label { fill: var(--ink-2); font-weight: 600; }
@@ -677,6 +798,25 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 .modal-body { padding: 18px 20px 20px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
 .modal-actions .left { margin-right: auto; }
+@media (max-width: 640px) {
+  /* On a phone, dialogs slide up from the bottom as full-width sheets. */
+  dialog.modal, dialog.modal.wide {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - 8px);
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+  .modal-head { padding: 10px max(10px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); }
+  .modal-body {
+    padding: 16px max(16px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+}
+@media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
+  dialog.modal[open] { animation: sheet-up 0.22s ease-out; }
+  @keyframes sheet-up { from { transform: translateY(24px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+}
 
 .toasts {
   position: fixed;
@@ -698,6 +838,15 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
   max-width: 380px;
 }
 .toast.error { background: var(--critical); color: #fff; }
+@media (max-width: 860px) {
+  /* Above the tab bar and the home indicator. */
+  .toasts {
+    left: max(16px, env(safe-area-inset-left));
+    right: max(16px, env(safe-area-inset-right));
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    align-items: flex-end;
+  }
+}
 
 .save-status { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
 .save-status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
@@ -734,7 +883,14 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 
 /* ---------- Auth screens ---------- */
 
-.auth { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; }
+.auth {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+@media (max-width: 560px) { .auth-card { padding: 24px 20px; } }
 .auth-card {
   width: min(460px, 100%);
   padding: 28px;
@@ -760,6 +916,8 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 }
 .auth-foot svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .code-input { font-size: 1.5rem; letter-spacing: 0.35em; text-align: center; font-variant-numeric: tabular-nums; }
+/* A pasted sign-in code from a link (or the whole link) is long: show it smaller. */
+.code-input.long { font-size: 1rem; letter-spacing: 0; text-align: left; }
 .recovery-key {
   padding: 16px;
   border-radius: 10px;
@@ -777,7 +935,7 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 }
 
 @media print {
-  .sidebar, .topbar, .toasts { display: none !important; }
+  .sidebar, .topbar, .toasts, .tabbar { display: none !important; }
   .shell { display: block; }
   .card { break-inside: avoid; }
 }
