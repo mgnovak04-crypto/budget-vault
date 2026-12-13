@@ -1,0 +1,107 @@
+import { test, assert } from './harness.js';
+import { createEmptyData, normalizeData, slugify, uid, DEFAULT_CATEGORIES } from '../app/js/store.js';
+
+test('empty data has every section', () => {
+  const data = createEmptyData();
+  for (const key of ['settings', 'categories', 'transactions', 'incomes', 'bills', 'debts', 'budgets', 'goals', 'plans']) {
+    assert.ok(key in data, key);
+  }
+  assert.equal(data.categories.length, DEFAULT_CATEGORIES.length);
+  assert.ok(data.categories.some((c) => c.id === 'other'));
+});
+
+test('garbage input becomes valid empty data', () => {
+  for (const junk of [null, undefined, 42, 'text', [], { transactions: 'nope', debts: [null, 5] }]) {
+    const data = normalizeData(junk);
+    assert.equal(data.transactions.length, 0);
+    assert.equal(data.debts.length, 0);
+    assert.equal(data.settings.currency, 'USD');
+  }
+});
+
+test('normalization repairs and validates records', () => {
+  const data = normalizeData({
+    settings: { currency: 'EUR', autoLockMinutes: 9999, payoff: { strategy: 'yolo', extra: -5 } },
+    categories: [{ id: 'food', name: 'Food', kind: 'need' }, { id: 'food', name: 'Dupe' }, { id: 'income', name: 'Nope' }, { id: 'bad id!', name: 'x' }],
+    transactions: [
+      { id: 'a', date: '2026-12-01', type: 'expense', amount: 1234.4, categoryId: 'food', note: 'ok' },
+      { id: 'a', date: '2026-12-02', type: 'expense', amount: 100, categoryId: 'missing', note: 'dupe id' },
+      { id: 'c', date: '2026-13-40', type: 'expense', amount: 1 },
+      { id: 'd', date: '2026-12-03', type: 'income', amount: 5000, categoryId: 'food' },
+    ],
+    debts: [{ name: 'Card', balance: 1000, apr: 250, minPayment: -3, dueDay: 99, payments: [{ date: 'x', amount: 1 }] }],
+    budgets: { food: 30000, missing: 100, other: -5 },
+    bills: [{ name: 'Rent', amount: 150000, frequency: 'fortnightly', dueDay: 0, paid: { '2026-12': true, nonsense: true } }],
+  });
+  assert.equal(data.settings.currency, 'EUR');
+  assert.equal(data.settings.autoLockMinutes, 15);
+  assert.deepEqual(data.settings.payoff, { strategy: 'avalanche', extra: 0 });
+  assert.deepEqual(data.categories.map((c) => c.id), ['food', 'other']);
+  assert.equal(data.transactions.length, 3);
+  assert.equal(data.transactions[0].amount, 1234);
+  assert.equal(data.transactions[1].categoryId, 'other');
+  assert.ok(data.transactions[0].id !== data.transactions[1].id, 'duplicate ids are replaced');
+  assert.equal(data.transactions[2].categoryId, 'income');
+  assert.equal(data.debts[0].apr, 100);
+  assert.equal(data.debts[0].minPayment, 0);
+  assert.equal(data.debts[0].dueDay, 1);
+  assert.equal(data.debts[0].startBalance, 1000);
+  assert.equal(data.debts[0].payments.length, 0);
+  assert.deepEqual(data.budgets, { food: 30000 });
+  assert.equal(data.bills[0].frequency, 'monthly');
+  assert.deepEqual(data.bills[0].paid, { '2026-12': true });
+});
+
+test('normalization is stable on already-valid data', () => {
+  const data = createEmptyData();
+  data.transactions.push({ id: 'x1', date: '2026-12-01', type: 'expense', amount: 500, categoryId: 'groceries', note: 'milk' });
+  const once = normalizeData(JSON.parse(JSON.stringify(data)));
+  const twice = normalizeData(JSON.parse(JSON.stringify(once)));
+  assert.deepEqual(twice, once);
+});
+
+test('category slugs are unique and never "income"', () => {
+  const existing = new Set(['groceries', 'travel']);
+  assert.equal(slugify('Travel', existing), 'travel-2');
+  assert.equal(slugify('Income', new Set()), 'income-2');
+  assert.equal(slugify('Kids & School!', existing), 'kids-school');
+});
+
+test('ids are random and url-safe', () => {
+  const ids = new Set(Array.from({ length: 500 }, () => uid()));
+  assert.equal(ids.size, 500);
+  for (const id of ids) assert.ok(/^[a-z0-9]{10,14}$/.test(id), id);
+});
+
+test('trips, assets, net worth history and forecast settings are validated', () => {
+  const data = normalizeData({
+    events: [
+      { name: 'Summer', type: 'expense', month: 7, year: null, amount: 2000000, categoryId: 'travel' },
+      { name: 'Easter', month: 99, anchor: 'easter', amount: 100 },
+      { name: 'Holiday pay', type: 'income', month: 6, year: 2027, amount: 500, categoryId: 'travel' },
+    ],
+    assets: [{ name: 'Fund', kind: 'crypto??', value: 12345.6 }],
+    netWorthHistory: [
+      { month: '2026-11', assets: 1, debts: 2 },
+      { month: 'bad', assets: 1 },
+      { month: '2026-11', assets: 5, debts: 6 },
+      { month: '2026-10', assets: 0, debts: 0 },
+    ],
+    settings: { forecast: { method: 'nope', inflationPct: 500, raisePct: 4 } },
+    plans: { 2027: { method: 'avg3', monthly: { groceries: Array(12).fill(100), dining: [1, 2] }, income: Array(12).fill(5), overrides: { nope: 1 } } },
+  });
+  assert.equal(data.events.length, 3);
+  assert.equal(data.events[0].year, null);
+  assert.equal(data.events[1].month, 1);
+  assert.equal(data.events[1].anchor, 'easter');
+  assert.equal(data.events[2].categoryId, 'income');
+  assert.equal(data.events[2].year, 2027);
+  assert.equal(data.assets[0].kind, 'other');
+  assert.equal(data.assets[0].value, 12346);
+  assert.deepEqual(data.netWorthHistory.map((p) => p.month), ['2026-10', '2026-11']);
+  assert.equal(data.netWorthHistory[1].assets, 5, 'the latest point for a month wins');
+  assert.deepEqual(data.settings.forecast, { method: 'seasonal', inflationPct: 3, raisePct: 4 });
+  assert.equal(data.plans[2027].method, 'avg3');
+  assert.deepEqual(Object.keys(data.plans[2027].monthly), ['groceries'], 'monthly plans must have 12 values');
+  assert.deepEqual(data.plans[2027].overrides, {});
+});
