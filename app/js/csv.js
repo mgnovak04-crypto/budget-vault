@@ -3,6 +3,22 @@
 
 import { parseMoney } from './format.js';
 
+/**
+ * Turns a downloaded statement into text. Most banks export UTF-8, but some
+ * (several Norwegian ones among them) still use Latin-1 / Windows-1252, and
+ * Excel's "Unicode text" is UTF-16, so æ, ø and å survive whichever one it is.
+ */
+export function decodeText(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
 export function detectDelimiter(text) {
   const firstLine = text.split(/\r?\n/, 1)[0] || '';
   const counts = { ',': 0, ';': 0, '\t': 0 };
