@@ -1,0 +1,340 @@
+// The shape of a user's (decrypted) budget data, plus validation. Everything that
+// comes out of decryption or a backup file goes through normalizeData(), so the
+// rest of the app can trust types and ranges. All money is integer cents.
+
+import { FREQUENCIES, FORECAST_METHODS } from './finance.js';
+import { CURRENCY_CODES, NUMBER_STYLES } from './format.js';
+
+export const SCHEMA_VERSION = 1;
+export const AUTO_LOCK_CHOICES = [5, 15, 30, 60];
+export const DEBT_KINDS = {
+  credit_card: 'Credit card',
+  student_loan: 'Student loan',
+  auto: 'Auto loan',
+  personal: 'Personal loan',
+  medical: 'Medical debt',
+  mortgage: 'Mortgage',
+  other: 'Other debt',
+};
+
+export const DEFAULT_CATEGORIES = [
+  ['housing', 'Housing', 'need'],
+  ['utilities', 'Utilities', 'need'],
+  ['groceries', 'Groceries', 'need'],
+  ['transportation', 'Transportation', 'need'],
+  ['insurance', 'Insurance', 'need'],
+  ['health', 'Health & medical', 'need'],
+  ['phone', 'Phone & internet', 'need'],
+  ['childcare', 'Kids & childcare', 'need'],
+  ['pets', 'Pets', 'need'],
+  ['education', 'Education', 'need'],
+  ['fees', 'Fees & interest', 'need'],
+  ['dining', 'Dining out', 'want'],
+  ['shopping', 'Shopping', 'want'],
+  ['entertainment', 'Entertainment', 'want'],
+  ['subscriptions', 'Subscriptions', 'want'],
+  ['personal', 'Personal care', 'want'],
+  ['travel', 'Travel', 'want'],
+  ['gifts', 'Gifts & donations', 'want'],
+  ['other', 'Other', 'want'],
+].map(([id, name, kind]) => ({ id, name, kind }));
+
+export function uid() {
+  const bytes = new Uint8Array(9);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 14);
+}
+
+export function createEmptyData(now = new Date()) {
+  return {
+    schema: SCHEMA_VERSION,
+    createdAt: now.toISOString(),
+    settings: {
+      currency: 'USD',
+      locale: 'auto',
+      autoLockMinutes: 15,
+      payoff: { strategy: 'avalanche', extra: 0 },
+      forecast: { method: 'seasonal', inflationPct: 3, raisePct: 0 },
+    },
+    categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+    transactions: [],
+    incomes: [],
+    bills: [],
+    debts: [],
+    budgets: {},
+    goals: [],
+    plans: {},
+    events: [],
+    assets: [],
+    netWorthHistory: [],
+  };
+}
+
+export const ASSET_KINDS = {
+  cash: 'Bank account',
+  savings: 'Savings account',
+  investment: 'Investments & funds',
+  retirement: 'Pension / retirement',
+  property: 'Home or property',
+  vehicle: 'Vehicle',
+  other: 'Other',
+};
+
+// ---------- validation helpers ----------
+
+const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function text(value, max = 120) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+function cents(value, { min = -1e13, max = 1e13 } = {}) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : 0;
+}
+function intIn(value, min, max, fallback) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+}
+function oneOf(value, allowed, fallback) {
+  return allowed.includes(value) ? value : fallback;
+}
+function percentIn(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= -50 && n <= 100 ? Math.round(n * 10) / 10 : fallback;
+}
+function id(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(value) ? value : uid();
+}
+function isoDate(value) {
+  return typeof value === 'string' && ISO_DATE.test(value) ? value : null;
+}
+function arrayOf(value, mapper, limit = 100_000) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value.slice(0, limit)) {
+    if (item && typeof item === 'object') {
+      const mapped = mapper(item);
+      if (mapped) out.push(mapped);
+    }
+  }
+  return out;
+}
+function dedupeIds(list) {
+  const seen = new Set();
+  for (const item of list) {
+    while (seen.has(item.id)) item.id = uid();
+    seen.add(item.id);
+  }
+  return list;
+}
+
+const FREQ = Object.keys(FREQUENCIES);
+
+/** Validates and repairs data from decryption, older versions or backup files. */
+export function normalizeData(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const data = createEmptyData();
+  if (typeof src.createdAt === 'string') data.createdAt = src.createdAt.slice(0, 40);
+
+  const settings = src.settings && typeof src.settings === 'object' ? src.settings : {};
+  data.settings.currency = oneOf(settings.currency, CURRENCY_CODES, 'USD');
+  data.settings.locale = oneOf(settings.locale, NUMBER_STYLES.map(([code]) => code), 'auto');
+  data.settings.autoLockMinutes = oneOf(Number(settings.autoLockMinutes), AUTO_LOCK_CHOICES, 15);
+  const payoff = settings.payoff && typeof settings.payoff === 'object' ? settings.payoff : {};
+  data.settings.payoff = {
+    strategy: oneOf(payoff.strategy, ['avalanche', 'snowball'], 'avalanche'),
+    extra: cents(payoff.extra, { min: 0 }),
+  };
+  const forecast = settings.forecast && typeof settings.forecast === 'object' ? settings.forecast : {};
+  data.settings.forecast = {
+    method: oneOf(forecast.method, Object.keys(FORECAST_METHODS), 'seasonal'),
+    inflationPct: percentIn(forecast.inflationPct, 3),
+    raisePct: percentIn(forecast.raisePct, 0),
+  };
+
+  // Categories: keep user edits, always keep an "other" fallback.
+  if (Array.isArray(src.categories) && src.categories.length) {
+    const cats = [];
+    const seen = new Set();
+    for (const c of src.categories.slice(0, 200)) {
+      if (!c || typeof c !== 'object') continue;
+      const cid = typeof c.id === 'string' && /^[a-z0-9_-]{1,40}$/i.test(c.id) ? c.id : null;
+      if (!cid || seen.has(cid) || cid === 'income') continue;
+      seen.add(cid);
+      cats.push({ id: cid, name: text(c.name, 40) || cid, kind: oneOf(c.kind, ['need', 'want'], 'want') });
+    }
+    if (!seen.has('other')) cats.push({ id: 'other', name: 'Other', kind: 'want' });
+    data.categories = cats;
+  }
+  const catIds = new Set(data.categories.map((c) => c.id));
+  const cat = (value) => (catIds.has(value) ? value : 'other');
+
+  data.transactions = dedupeIds(arrayOf(src.transactions, (t) => {
+    const date = isoDate(t.date);
+    if (!date) return null;
+    const type = oneOf(t.type, ['expense', 'income'], 'expense');
+    return {
+      id: id(t.id),
+      date,
+      type,
+      amount: cents(t.amount),
+      categoryId: type === 'income' ? 'income' : cat(t.categoryId),
+      note: text(t.note, 140),
+    };
+  }));
+
+  data.incomes = dedupeIds(arrayOf(src.incomes, (i) => ({
+    id: id(i.id),
+    name: text(i.name, 60) || 'Income',
+    amount: cents(i.amount, { min: 0 }),
+    frequency: oneOf(i.frequency, FREQ, 'monthly'),
+  }), 200));
+
+  data.bills = dedupeIds(arrayOf(src.bills, (b) => {
+    const paid = {};
+    if (b.paid && typeof b.paid === 'object') {
+      for (const [k, v] of Object.entries(b.paid)) if (MONTH.test(k) && v === true) paid[k] = true;
+    }
+    return {
+      id: id(b.id),
+      name: text(b.name, 60) || 'Bill',
+      amount: cents(b.amount, { min: 0 }),
+      frequency: oneOf(b.frequency, FREQ, 'monthly'),
+      dueDay: intIn(b.dueDay, 1, 31, 1),
+      dueMonth: intIn(b.dueMonth, 1, 12, 1),
+      categoryId: cat(b.categoryId),
+      autopay: b.autopay === true,
+      paid,
+    };
+  }, 500));
+
+  data.debts = dedupeIds(arrayOf(src.debts, (d) => {
+    const balance = cents(d.balance, { min: 0 });
+    return {
+      id: id(d.id),
+      name: text(d.name, 60) || 'Debt',
+      kind: oneOf(d.kind, Object.keys(DEBT_KINDS), 'other'),
+      balance,
+      startBalance: Math.max(balance, cents(d.startBalance, { min: 0 })),
+      apr: Math.min(100, Math.max(0, Math.round(Number(d.apr) * 100) / 100 || 0)),
+      minPayment: cents(d.minPayment, { min: 0 }),
+      dueDay: intIn(d.dueDay, 1, 31, 1),
+      payments: dedupeIds(arrayOf(d.payments, (p) => {
+        const date = isoDate(p.date);
+        return date ? { id: id(p.id), date, amount: cents(p.amount, { min: 0 }), note: text(p.note, 100) } : null;
+      }, 5000)),
+    };
+  }, 200));
+
+  data.goals = dedupeIds(arrayOf(src.goals, (g) => ({
+    id: id(g.id),
+    name: text(g.name, 60) || 'Goal',
+    kind: oneOf(g.kind, ['emergency', 'savings'], 'savings'),
+    target: cents(g.target, { min: 0 }),
+    targetDate: typeof g.targetDate === 'string' && MONTH.test(g.targetDate) ? g.targetDate : '',
+    monthly: cents(g.monthly, { min: 0 }),
+    contributions: dedupeIds(arrayOf(g.contributions, (c) => {
+      const date = isoDate(c.date);
+      return date ? { id: id(c.id), date, amount: cents(c.amount) } : null;
+    }, 5000)),
+  }), 100));
+
+  if (src.budgets && typeof src.budgets === 'object') {
+    for (const [k, v] of Object.entries(src.budgets)) {
+      if (catIds.has(k)) {
+        const amount = cents(v, { min: 0 });
+        if (amount > 0) data.budgets[k] = amount;
+      }
+    }
+  }
+
+  if (src.plans && typeof src.plans === 'object') {
+    for (const [year, plan] of Object.entries(src.plans)) {
+      if (!/^\d{4}$/.test(year) || !plan || typeof plan !== 'object') continue;
+      const categories = {};
+      if (plan.categories && typeof plan.categories === 'object') {
+        for (const [k, v] of Object.entries(plan.categories)) {
+          if (catIds.has(k)) categories[k] = cents(v, { min: 0 });
+        }
+      }
+      const monthly = {};
+      if (plan.monthly && typeof plan.monthly === 'object') {
+        for (const [k, v] of Object.entries(plan.monthly)) {
+          if (catIds.has(k) && Array.isArray(v) && v.length === 12) monthly[k] = v.map((x) => cents(x, { min: 0 }));
+        }
+      }
+      const overrides = {};
+      if (plan.overrides && typeof plan.overrides === 'object') {
+        for (const [k, v] of Object.entries(plan.overrides)) {
+          if (catIds.has(k)) overrides[k] = cents(v, { min: 0 });
+        }
+      }
+      const twelve = (list) => (Array.isArray(list) && list.length === 12 ? list.map((v) => cents(v)) : []);
+      data.plans[year] = {
+        year: Number(year),
+        method: oneOf(plan.method, Object.keys(FORECAST_METHODS), 'seasonal'),
+        inflationPct: percentIn(plan.inflationPct, 0),
+        raisePct: percentIn(plan.raisePct, 0),
+        salary: cents(plan.salary, { min: 0 }),
+        income: twelve(plan.income),
+        leftover: twelve(plan.leftover),
+        categories,
+        monthly,
+        overrides,
+        createdAt: text(plan.createdAt, 40),
+      };
+    }
+  }
+
+  data.events = dedupeIds(arrayOf(src.events, (e) => {
+    const type = oneOf(e.type, ['expense', 'income'], 'expense');
+    return {
+      id: id(e.id),
+      name: text(e.name, 60) || (type === 'income' ? 'Extra income' : 'Trip'),
+      type,
+      month: intIn(e.month, 1, 12, 1),
+      anchor: e.anchor === 'easter' ? 'easter' : null,
+      year: e.year === null || e.year === undefined ? null : intIn(e.year, 2000, 2200, null),
+      amount: cents(e.amount, { min: 0 }),
+      categoryId: type === 'income' ? 'income' : cat(e.categoryId),
+    };
+  }, 500));
+
+  data.assets = dedupeIds(arrayOf(src.assets, (a) => ({
+    id: id(a.id),
+    name: text(a.name, 60) || 'Account',
+    kind: oneOf(a.kind, Object.keys(ASSET_KINDS), 'other'),
+    value: cents(a.value),
+  }), 200));
+
+  const history = new Map();
+  for (const point of Array.isArray(src.netWorthHistory) ? src.netWorthHistory.slice(-600) : []) {
+    if (point && typeof point.month === 'string' && MONTH.test(point.month)) {
+      history.set(point.month, { month: point.month, assets: cents(point.assets), debts: cents(point.debts, { min: 0 }) });
+    }
+  }
+  data.netWorthHistory = [...history.values()].sort((a, b) => a.month.localeCompare(b.month));
+
+  data.schema = SCHEMA_VERSION;
+  return data;
+}
+
+// ---------- small accessors ----------
+
+export function categoryName(data, categoryId) {
+  if (categoryId === 'income') return 'Income';
+  return data.categories.find((c) => c.id === categoryId)?.name || 'Other';
+}
+
+export function categoryOptions(data) {
+  return data.categories.map((c) => [c.id, c.name]);
+}
+
+export function slugify(name, existing) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'category';
+  let slug = base;
+  let n = 2;
+  while (existing.has(slug) || slug === 'income') slug = `${base}-${n++}`;
+  return slug;
+}

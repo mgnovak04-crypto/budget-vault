@@ -1,0 +1,258 @@
+// Small hand-written SVG/HTML charts. Colors come from the validated categorical
+// palette in styles.css (series-1, series-2, ...) in fixed order; marks are thin,
+// gridlines are solid hairlines, and every chart has a hover/focus tooltip plus a
+// text or table equivalent elsewhere on the page.
+
+import { h, s } from './dom.js';
+
+// ---------- Shared tooltip ----------
+
+let tip;
+function tooltipEl() {
+  if (!tip || !tip.isConnected) {
+    tip = h('div', { class: 'chart-tooltip', role: 'tooltip', hidden: true });
+    document.body.append(tip);
+  }
+  return tip;
+}
+
+export function showTip(x, y, title, rows) {
+  const el = tooltipEl();
+  el.replaceChildren(
+    h('div', { class: 'tt-title' }, title),
+    ...rows.map((r) => h('div', { class: 'tt-row' },
+      r.cls ? h('span', { class: ['swatch-line', r.cls] }) : null,
+      h('span', { class: 'tt-name' }, r.name),
+      h('span', { class: 'tt-val' }, r.value))),
+  );
+  el.hidden = false;
+  const box = el.getBoundingClientRect();
+  let left = x + 14;
+  if (left + box.width > window.innerWidth - 8) left = x - box.width - 14;
+  let top = y - box.height - 12;
+  if (top < 8) top = y + 16;
+  el.style.left = `${Math.max(8, left)}px`;
+  el.style.top = `${Math.max(8, top)}px`;
+}
+
+export function hideTip() {
+  if (tip) tip.hidden = true;
+}
+
+// ---------- Helpers ----------
+
+/** Renders at the container's real pixel width and re-renders when it changes. */
+function responsive(height, draw) {
+  const box = h('div', { class: 'chart-box' });
+  let lastWidth = 0;
+  const observer = new ResizeObserver((entries) => {
+    if (!box.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    const width = Math.floor(entries[0].contentRect.width);
+    if (!width || width === lastWidth) return;
+    lastWidth = width;
+    box.replaceChildren(draw(width, height));
+  });
+  observer.observe(box);
+  return box;
+}
+
+function niceMax(value) {
+  if (value <= 0) return 1;
+  const exp = 10 ** Math.floor(Math.log10(value));
+  const f = value / exp;
+  const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 4 ? 4 : f <= 5 ? 5 : 10;
+  return nice * exp;
+}
+
+function columnPath(x, top, width, height, radius) {
+  const r = Math.min(radius, width / 2, height);
+  return `M${x},${top + height}V${top + r}Q${x},${top} ${x + r},${top}H${x + width - r}`
+    + `Q${x + width},${top} ${x + width},${top + r}V${top + height}Z`;
+}
+
+function yAxis(svg, { left, right, top, plotHeight, max, compact }) {
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {
+    const value = (max / ticks) * i;
+    const y = Math.round(top + plotHeight - (value / max) * plotHeight) + 0.5;
+    svg.append(
+      s('line', { class: i === 0 ? 'baseline' : 'gridline', x1: left, x2: right, y1: y, y2: y }),
+      s('text', { x: left - 8, y: y + 4, 'text-anchor': 'end' }, compact(value)),
+    );
+  }
+}
+
+// ---------- Column chart (one series over time) ----------
+
+/**
+ * points: [{ label, title, value, tooltip: [{ name, value, cls }] }]
+ * reference: optional { value, label } drawn as a solid hairline (e.g. an average)
+ */
+export function columnChart({ points, height = 220, compact, format, reference, label }) {
+  return responsive(height, (width) => {
+    const m = { top: 18, right: 12, bottom: 28, left: 54 };
+    const plotWidth = width - m.left - m.right;
+    const plotHeight = height - m.top - m.bottom;
+    const max = niceMax(Math.max(...points.map((p) => p.value), reference?.value || 0, 1));
+    const y = (v) => m.top + plotHeight - (v / max) * plotHeight;
+    const band = plotWidth / Math.max(points.length, 1);
+    const barWidth = Math.max(4, Math.min(24, band * 0.62));
+    const svg = s('svg', { class: 'chart', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label });
+    yAxis(svg, { left: m.left, right: width - m.right, top: m.top, plotHeight, max, compact });
+    const labelEvery = Math.ceil(points.length / Math.max(2, Math.floor(plotWidth / 46)));
+
+    points.forEach((p, i) => {
+      const cx = m.left + band * i + band / 2;
+      if (p.value > 0) {
+        const top = y(p.value);
+        svg.append(s('path', { class: ['f1', p.dim ? 'mark-dim' : ''].join(' '), d: columnPath(cx - barWidth / 2, top, barWidth, y(0) - top, 4) }));
+      }
+      if (i % labelEvery === 0) svg.append(s('text', { x: cx, y: height - 8, 'text-anchor': 'middle' }, p.label));
+      const hit = s('rect', {
+        class: 'hit', x: m.left + band * i, y: m.top, width: band, height: plotHeight,
+        tabindex: 0, role: 'img', 'aria-label': `${p.title || p.label}: ${format(p.value)}`,
+      });
+      const show = (e) => {
+        const r = hit.getBoundingClientRect();
+        showTip(e?.clientX ?? r.left + r.width / 2, e?.clientY ?? r.top + 24, p.title || p.label,
+          p.tooltip || [{ name: 'Total', value: format(p.value) }]);
+      };
+      hit.addEventListener('pointermove', show);
+      hit.addEventListener('pointerleave', hideTip);
+      hit.addEventListener('focus', () => show());
+      hit.addEventListener('blur', hideTip);
+      svg.append(hit);
+    });
+
+    if (reference && reference.value > 0) {
+      const ry = Math.round(y(reference.value)) + 0.5;
+      svg.append(
+        s('line', { class: 'ref-line', x1: m.left, x2: width - m.right, y1: ry, y2: ry }),
+        s('text', { class: 'ref-label', x: width - m.right, y: ry - 6, 'text-anchor': 'end' }, reference.label),
+      );
+    }
+    return svg;
+  });
+}
+
+// ---------- Line chart (several series over the same months) ----------
+
+/**
+ * series: [{ name, cls: 'l1' | 'l2' | 'l-context', values: [cents by month index] }]
+ * Values past the end of a series are treated as 0 (the debt is paid off).
+ */
+export function lineChart({ series, height = 250, compact, format, xLabel, label }) {
+  return responsive(height, (width) => {
+    const m = { top: 16, right: 18, bottom: 30, left: 58 };
+    const plotWidth = width - m.left - m.right;
+    const plotHeight = height - m.top - m.bottom;
+    const n = Math.max(1, ...series.map((sr) => sr.values.length - 1));
+    const max = niceMax(Math.max(1, ...series.flatMap((sr) => sr.values)));
+    const x = (i) => m.left + (Math.min(i, n) / n) * plotWidth;
+    const y = (v) => m.top + plotHeight - (v / max) * plotHeight;
+    const valueAt = (sr, i) => (i < sr.values.length ? sr.values[i] : 0);
+    const svg = s('svg', { class: 'chart', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': label });
+    yAxis(svg, { left: m.left, right: width - m.right, top: m.top, plotHeight, max, compact });
+
+    const step = [1, 3, 6, 12, 24, 36, 60, 120].find((c) => n / c <= Math.max(2, Math.floor(plotWidth / 70))) || 120;
+    for (let i = 0; i <= n; i += step) {
+      svg.append(s('text', { x: x(i), y: height - 9, 'text-anchor': i === 0 ? 'start' : 'middle' }, xLabel(i)));
+    }
+
+    // Context series first so the highlighted ones draw on top.
+    const ordered = [...series].sort((a, b) => Number(b.cls === 'l-context') - Number(a.cls === 'l-context'));
+    for (const sr of ordered) {
+      const pts = sr.values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+      svg.append(s('polyline', { class: `line ${sr.cls}`, points: pts.join(' ') }));
+      const last = sr.values.length - 1;
+      if (last > 0 && sr.values[last] === 0) {
+        svg.append(s('circle', { class: `dot ${sr.cls.replace('l', 'f')}`, cx: x(last), cy: y(0), r: 4 }));
+      }
+    }
+
+    const cross = s('line', { class: 'crosshair', x1: 0, x2: 0, y1: m.top, y2: m.top + plotHeight, visibility: 'hidden' });
+    svg.append(cross);
+    let current = n;
+    const overlay = s('rect', {
+      class: 'hit', x: m.left, y: m.top, width: plotWidth, height: plotHeight,
+      tabindex: 0, 'aria-label': `${label}. Use the arrow keys to read values month by month.`,
+    });
+    const showAt = (i, clientX, clientY) => {
+      current = Math.max(0, Math.min(n, i));
+      const cx = x(current);
+      cross.setAttribute('x1', cx);
+      cross.setAttribute('x2', cx);
+      cross.setAttribute('visibility', 'visible');
+      const r = overlay.getBoundingClientRect();
+      const scale = r.width / plotWidth || 1;
+      showTip(clientX ?? r.left + (cx - m.left) * scale, clientY ?? r.top + 20, xLabel(current, true),
+        series.map((sr) => ({ name: sr.name, value: format(valueAt(sr, current)), cls: sr.cls.replace('l', 's') })));
+    };
+    overlay.addEventListener('pointermove', (e) => {
+      const r = overlay.getBoundingClientRect();
+      const ratio = (e.clientX - r.left) / r.width;
+      showAt(Math.round(ratio * n), e.clientX, e.clientY);
+    });
+    const hide = () => {
+      cross.setAttribute('visibility', 'hidden');
+      hideTip();
+    };
+    overlay.addEventListener('pointerleave', hide);
+    overlay.addEventListener('blur', hide);
+    overlay.addEventListener('focus', () => showAt(current));
+    overlay.addEventListener('keydown', (e) => {
+      const delta = { ArrowLeft: -1, ArrowRight: 1, PageDown: -12, PageUp: 12 }[e.key];
+      if (delta) {
+        e.preventDefault();
+        showAt(current + delta);
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        showAt(e.key === 'Home' ? 0 : n);
+      }
+    });
+    svg.append(overlay);
+    return svg;
+  });
+}
+
+// ---------- HTML bar list (magnitude by category) ----------
+
+/** rows: [{ name, value }] - one series, so one color; values labeled at the bar end. */
+export function barList(rows, { format }) {
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return h('div', { class: 'hbars' }, rows.map((r) => h('div', { class: 'hbar' },
+    h('span', { class: 'name', title: r.name }, r.name),
+    h('div', { class: 'track' },
+      h('div', { class: 'fill', style: { width: `${Math.max(0.5, (Math.max(0, r.value) / max) * 100)}%` } })),
+    h('span', { class: 'value' }, format(r.value)))));
+}
+
+/** Part-to-whole stacked bar with a value legend. segments: [{ label, value, cls }] */
+export function flowBar(segments, { format, total }) {
+  const positive = segments.filter((seg) => seg.value > 0);
+  const base = Math.max(total, positive.reduce((a, seg) => a + seg.value, 0)) || 1;
+  return h('div', {},
+    h('div', {
+      class: 'flowbar',
+      role: 'img',
+      'aria-label': segments.map((seg) => `${seg.label}: ${format(seg.value)}`).join('; '),
+    }, positive.map((seg) => h('span', {
+      class: seg.cls,
+      title: `${seg.label}: ${format(seg.value)}`,
+      style: { width: `${(seg.value / base) * 100}%` },
+    }))),
+    h('div', { class: 'flow-legend' }, segments.map((seg) => h('div', { class: 'item' },
+      h('span', { class: ['swatch', seg.cls] }),
+      h('div', {},
+        h('div', { class: 'label' }, seg.label),
+        h('div', { class: ['value', seg.valueClass] }, format(seg.value)))))));
+}
+
+export function legend(items) {
+  return h('div', { class: 'legend' }, items.map((item) => h('span', { class: 'legend-item' },
+    h('span', { class: [item.line ? 'swatch-line' : 'swatch', item.cls] }),
+    item.label)));
+}

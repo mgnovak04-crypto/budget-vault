@@ -1,0 +1,944 @@
+// Budget math. Pure functions over the data model: money is integer cents, dates
+// are 'YYYY-MM-DD' strings and months are 'YYYY-MM' strings. Nothing here touches
+// the DOM, so it is unit-tested in both the browser and Node (see tests/).
+
+import { merchantKey } from './csv.js';
+
+export const FREQUENCIES = {
+  weekly: { label: 'Weekly', perMonth: 52 / 12 },
+  biweekly: { label: 'Every 2 weeks', perMonth: 26 / 12 },
+  semimonthly: { label: 'Twice a month', perMonth: 2 },
+  monthly: { label: 'Monthly', perMonth: 1 },
+  quarterly: { label: 'Every 3 months', perMonth: 1 / 3 },
+  yearly: { label: 'Yearly', perMonth: 1 / 12 },
+};
+
+const sum = (list, fn = (x) => x) => list.reduce((total, item) => total + fn(item), 0);
+const pad = (n) => String(n).padStart(2, '0');
+
+/** Converts a recurring amount to its average monthly equivalent. */
+export function toMonthly(amount, frequency) {
+  return Math.round(amount * (FREQUENCIES[frequency]?.perMonth ?? 1));
+}
+
+// ---------- Months & dates ----------
+
+export function monthOf(iso) {
+  return iso.slice(0, 7);
+}
+export function monthIndex(key) {
+  const [y, m] = key.split('-').map(Number);
+  return y * 12 + (m - 1);
+}
+export function fromMonthIndex(index) {
+  const y = Math.floor(index / 12);
+  return `${y}-${pad(index - y * 12 + 1)}`;
+}
+export function addMonths(key, n) {
+  return fromMonthIndex(monthIndex(key) + n);
+}
+/** Number of months from a to b (b - a). */
+export function monthDiff(a, b) {
+  return monthIndex(b) - monthIndex(a);
+}
+export function daysInMonth(key) {
+  const [y, m] = key.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+/** The `count` months ending at endKey, oldest first. */
+export function monthsEnding(endKey, count) {
+  const out = [];
+  for (let i = count - 1; i >= 0; i--) out.push(addMonths(endKey, -i));
+  return out;
+}
+export function addDays(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(y, m - 1, d + n);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// ---------- Income, bills, spending ----------
+
+export function recurringIncome(data) {
+  return sum(data.incomes, (i) => toMonthly(i.amount, i.frequency));
+}
+
+export function fixedBills(data) {
+  return sum(data.bills, (b) => toMonthly(b.amount, b.frequency));
+}
+
+export function spendingByCategory(transactions, key) {
+  const out = {};
+  for (const t of transactions) {
+    if (t.type === 'expense' && t.date.startsWith(key)) out[t.categoryId] = (out[t.categoryId] || 0) + t.amount;
+  }
+  return out;
+}
+
+export function monthTotals(transactions, key) {
+  let income = 0;
+  let expense = 0;
+  for (const t of transactions) {
+    if (!t.date.startsWith(key)) continue;
+    if (t.type === 'income') income += t.amount;
+    else expense += t.amount;
+  }
+  return { income, expense };
+}
+
+function firstMonth(transactions, type) {
+  let first = null;
+  for (const t of transactions) {
+    if (type && t.type !== type) continue;
+    const key = monthOf(t.date);
+    if (!first || key < first) first = key;
+  }
+  return first;
+}
+
+/**
+ * Average monthly spending per category over the `months` months ending at
+ * endMonth (inclusive). Months before your first transaction are not counted,
+ * so a new user's averages aren't diluted by empty months.
+ */
+export function categoryAverages(transactions, { endMonth, months }) {
+  const empty = { months: 0, fromMonth: null, toMonth: endMonth, byCategory: {}, total: 0 };
+  const first = firstMonth(transactions, 'expense');
+  if (!first || first > endMonth) return empty;
+  let start = addMonths(endMonth, -(months - 1));
+  if (start < first) start = first;
+  const count = monthDiff(start, endMonth) + 1;
+  const totals = {};
+  let grand = 0;
+  for (const t of transactions) {
+    if (t.type !== 'expense') continue;
+    const key = monthOf(t.date);
+    if (key < start || key > endMonth) continue;
+    totals[t.categoryId] = (totals[t.categoryId] || 0) + t.amount;
+    grand += t.amount;
+  }
+  const byCategory = {};
+  for (const [id, total] of Object.entries(totals)) byCategory[id] = Math.round(total / count);
+  return { months: count, fromMonth: start, toMonth: endMonth, byCategory, total: Math.round(grand / count) };
+}
+
+/** Average one-off income (paychecks are counted separately as recurring income). */
+export function averageExtraIncome(transactions, { endMonth, months }) {
+  const first = firstMonth(transactions);
+  if (!first || first > endMonth) return 0;
+  let start = addMonths(endMonth, -(months - 1));
+  if (start < first) start = first;
+  const count = monthDiff(start, endMonth) + 1;
+  let total = 0;
+  for (const t of transactions) {
+    const key = monthOf(t.date);
+    if (t.type === 'income' && key >= start && key <= endMonth) total += t.amount;
+  }
+  return Math.round(total / count);
+}
+
+// ---------- Debts & goals ----------
+
+export function paymentsIn(debt, key) {
+  return sum(debt.payments, (p) => (p.date.startsWith(key) ? p.amount : 0));
+}
+
+export function monthlyInterest(debt) {
+  return Math.round((debt.balance * debt.apr) / 1200);
+}
+
+export function debtStats(debts) {
+  const active = debts.filter((d) => d.balance > 0);
+  const totalBalance = sum(active, (d) => d.balance);
+  return {
+    count: active.length,
+    totalBalance,
+    totalMinimum: sum(active, (d) => d.minPayment),
+    weightedApr: totalBalance ? sum(active, (d) => d.balance * d.apr) / totalBalance : 0,
+    monthlyInterest: sum(active, monthlyInterest),
+    totalStart: sum(debts, (d) => d.startBalance),
+  };
+}
+
+/** Debt payments for a month: what you've paid, or at least the minimum still due. */
+export function debtPaymentsFor(data, key) {
+  return sum(data.debts, (d) => Math.max(paymentsIn(d, key), d.balance > 0 ? d.minPayment : 0));
+}
+
+export function goalSaved(goal) {
+  return sum(goal.contributions, (c) => c.amount);
+}
+
+export function contributionsIn(goal, key) {
+  return sum(goal.contributions, (c) => (c.date.startsWith(key) ? c.amount : 0));
+}
+
+/** Savings for a month: what you've moved, or at least your planned monthly amount. */
+export function savingsFor(data, key) {
+  return sum(data.goals, (g) => {
+    const added = contributionsIn(g, key);
+    const before = goalSaved(g) - added;
+    const planned = Math.max(0, Math.min(g.monthly, g.target - before));
+    return Math.max(added, planned);
+  });
+}
+
+/** Months left until a goal's target month (at least 1), or null without a date. */
+export function monthsUntil(targetMonth, todayIso) {
+  if (!targetMonth) return null;
+  return Math.max(1, monthDiff(monthOf(todayIso), targetMonth));
+}
+
+export function goalProgress(goal, todayIso) {
+  const saved = goalSaved(goal);
+  const remaining = Math.max(0, goal.target - saved);
+  const months = monthsUntil(goal.targetDate, todayIso);
+  return {
+    saved,
+    remaining,
+    fraction: goal.target > 0 ? Math.min(1, saved / goal.target) : 0,
+    months,
+    requiredMonthly: months ? Math.ceil(remaining / months) : null,
+    done: goal.target > 0 && saved >= goal.target,
+  };
+}
+
+// ---------- The month at a glance ----------
+
+export function monthSummary(data, key, todayIso) {
+  const currentKey = monthOf(todayIso);
+  const recurring = recurringIncome(data);
+  const totals = monthTotals(data.transactions, key);
+  const income = recurring + totals.income;
+  const bills = fixedBills(data);
+  const debt = debtPaymentsFor(data, key);
+  const savings = savingsFor(data, key);
+  const spending = totals.expense;
+  const committed = bills + debt + savings;
+  const available = income - committed;
+  const leftover = available - spending;
+  const dim = daysInMonth(key);
+  const isCurrent = key === currentKey;
+  const isPast = key < currentKey;
+  const day = isCurrent ? Number(todayIso.slice(8, 10)) : isPast ? dim : 0;
+  const daysLeft = isCurrent ? dim - day + 1 : isPast ? 0 : dim;
+  const hasProjection = isCurrent && day >= 5;
+  const projectedSpending = hasProjection ? Math.max(spending, Math.round((spending / day) * dim)) : spending;
+  return {
+    key,
+    isCurrent,
+    isPast,
+    income,
+    recurringIncome: recurring,
+    extraIncome: totals.income,
+    bills,
+    debt,
+    savings,
+    spending,
+    committed,
+    available,
+    leftover,
+    daysInMonth: dim,
+    dayOfMonth: day,
+    daysLeft,
+    safePerDay: daysLeft > 0 ? Math.max(0, Math.floor(leftover / daysLeft)) : 0,
+    hasProjection,
+    projectedSpending,
+    projectedLeftover: available - projectedSpending,
+  };
+}
+
+export function budgetRows(data, key, todayIso) {
+  const spent = spendingByCategory(data.transactions, key);
+  const avg = categoryAverages(data.transactions, { endMonth: addMonths(monthOf(todayIso), -1), months: 3 });
+  return data.categories.map((category) => ({
+    category,
+    budget: data.budgets[category.id] || 0,
+    spent: spent[category.id] || 0,
+    avg3: avg.byCategory[category.id] || 0,
+  }));
+}
+
+// ---------- Debt payoff planner ----------
+
+/**
+ * Simulates paying off debts month by month.
+ *   avalanche - minimums on everything, every extra dollar to the highest APR
+ *   snowball  - minimums on everything, every extra dollar to the smallest balance
+ *   minimum   - minimum payments only, no extra and no rollover
+ * In avalanche/snowball the total monthly payment stays the same, so when a debt
+ * is paid off its minimum "rolls over" to the next target.
+ */
+export function simulatePayoff(debts, { strategy = 'avalanche', extra = 0, maxMonths = 600 } = {}) {
+  const items = debts
+    .filter((d) => d.balance > 0)
+    .map((d) => ({
+      id: d.id,
+      name: d.name,
+      balance: d.balance,
+      apr: d.apr,
+      rate: Math.max(0, d.apr) / 1200,
+      min: Math.max(0, d.minPayment),
+      paidOff: 0,
+    }));
+  const result = {
+    strategy,
+    extra: strategy === 'minimum' ? 0 : Math.max(0, extra),
+    months: 0,
+    totalInterest: 0,
+    totalPaid: 0,
+    feasible: true,
+    payoffs: [],
+    order: [],
+    timeline: [{ month: 0, balance: sum(items, (d) => d.balance), paid: 0, interest: 0 }],
+  };
+  if (!items.length) return result;
+
+  const rolling = strategy !== 'minimum';
+  const order = [...items].sort(strategy === 'snowball'
+    ? (a, b) => a.balance - b.balance || b.apr - a.apr
+    : (a, b) => b.apr - a.apr || a.balance - b.balance);
+  result.order = order.map((d) => d.id);
+  const budget = sum(items, (d) => d.min) + result.extra;
+
+  for (let month = 1; month <= maxMonths; month++) {
+    let interest = 0;
+    let paid = 0;
+    for (const d of items) {
+      if (d.balance <= 0) continue;
+      const i = Math.round(d.balance * d.rate);
+      d.balance += i;
+      interest += i;
+    }
+    let pool = rolling ? budget : Infinity;
+    for (const d of items) {
+      if (d.balance <= 0) continue;
+      const pay = Math.min(d.min, d.balance, pool);
+      d.balance -= pay;
+      pool -= pay;
+      paid += pay;
+    }
+    if (rolling) {
+      for (const d of order) {
+        if (pool <= 0) break;
+        if (d.balance <= 0) continue;
+        const pay = Math.min(pool, d.balance);
+        d.balance -= pay;
+        pool -= pay;
+        paid += pay;
+      }
+    }
+    result.totalInterest += interest;
+    result.totalPaid += paid;
+    for (const d of items) {
+      if (d.balance <= 0 && !d.paidOff) {
+        d.paidOff = month;
+        result.payoffs.push({ id: d.id, name: d.name, month });
+      }
+    }
+    const remaining = sum(items, (d) => d.balance);
+    result.timeline.push({ month, balance: remaining, paid, interest });
+    if (remaining <= 0) {
+      result.months = month;
+      return result;
+    }
+  }
+  result.feasible = false;
+  result.months = maxMonths;
+  return result;
+}
+
+/**
+ * Runs all three strategies and recommends one: avalanche when it saves a
+ * meaningful amount (at least a quarter of one month's debt payments - so the
+ * rule works in any currency), otherwise snowball for its quicker wins.
+ */
+export function comparePayoff(debts, extra) {
+  const avalanche = simulatePayoff(debts, { strategy: 'avalanche', extra });
+  const snowball = simulatePayoff(debts, { strategy: 'snowball', extra });
+  const minimum = simulatePayoff(debts, { strategy: 'minimum' });
+  const active = debts.filter((d) => d.balance > 0);
+  const monthlyBudget = sum(active, (d) => d.minPayment) + Math.max(0, extra);
+  const difference = snowball.totalInterest - avalanche.totalInterest;
+  const sameOrder = avalanche.order.join() === snowball.order.join();
+  let recommended = 'avalanche';
+  let reason;
+  if (!avalanche.feasible) {
+    reason = 'infeasible';
+  } else if (active.length <= 1) {
+    reason = 'single';
+  } else if (sameOrder) {
+    reason = 'same-order';
+  } else if (difference >= Math.max(1, monthlyBudget * 0.25)) {
+    reason = 'saves-interest';
+  } else {
+    recommended = 'snowball';
+    reason = 'quick-wins';
+  }
+  return {
+    avalanche,
+    snowball,
+    minimum,
+    recommended,
+    reason,
+    difference,
+    sameOrder,
+  };
+}
+
+/** Rounds to two significant figures: 4,937 -> 4,900; 122.5 -> 120. */
+function niceAmount(cents) {
+  if (cents <= 0) return 0;
+  const units = cents / 100;
+  const magnitude = 10 ** Math.max(0, Math.floor(Math.log10(units)) - 1);
+  return Math.round(units / magnitude) * magnitude * 100;
+}
+
+/**
+ * "What if I paid more?" - debt-free time and interest for extra amounts. The
+ * steps scale with your current monthly payment (10%, 25%, 50%, 100% more), so
+ * they make sense in kroner, dollars or euros alike.
+ */
+export function extraScenarios(debts, strategy, baseExtra, steps) {
+  const budget = sum(debts.filter((d) => d.balance > 0), (d) => d.minPayment) + baseExtra;
+  const adds = steps || [...new Set([0, ...[0.1, 0.25, 0.5, 1].map((f) => niceAmount(budget * f))])];
+  return adds.map((add) => {
+    const sim = simulatePayoff(debts, { strategy, extra: baseExtra + add });
+    return { add, extra: baseExtra + add, months: sim.months, feasible: sim.feasible, totalInterest: sim.totalInterest };
+  });
+}
+
+// ---------- Upcoming bills ----------
+
+function effectiveDay(dueDay, iso) {
+  return Math.min(dueDay, daysInMonth(monthOf(iso)));
+}
+
+export function billDueOn(bill, iso) {
+  const day = Number(iso.slice(8, 10));
+  const month = Number(iso.slice(5, 7));
+  const due = effectiveDay(bill.dueDay, iso);
+  switch (bill.frequency) {
+    case 'monthly':
+      return day === due;
+    case 'semimonthly': {
+      const second = bill.dueDay + 15 <= 31 ? bill.dueDay + 15 : bill.dueDay - 15;
+      return day === due || day === effectiveDay(second, iso);
+    }
+    case 'quarterly':
+      return day === due && (((month - bill.dueMonth) % 3) + 3) % 3 === 0;
+    case 'yearly':
+      return day === due && month === bill.dueMonth;
+    default:
+      return false; // weekly / every-2-weeks bills have no fixed calendar day
+  }
+}
+
+/**
+ * Bills and debt payments due in the next `days` days, plus earlier ones this
+ * month that look unpaid. "Overdue" is only reported for items you track (a bill
+ * you've marked paid before, a debt you've recorded payments for), so people who
+ * don't tick things off aren't nagged.
+ */
+export function upcomingPayments(data, todayIso, days = 14) {
+  const out = [];
+  const start = `${monthOf(todayIso)}-01`;
+  const end = addDays(todayIso, days - 1);
+  for (let date = start; date <= end; date = addDays(date, 1)) {
+    const key = monthOf(date);
+    const past = date < todayIso;
+    for (const bill of data.bills) {
+      if (!billDueOn(bill, date)) continue;
+      const paid = bill.paid[key] === true;
+      const tracked = !bill.autopay && Object.keys(bill.paid).length > 0;
+      if (past && (paid || !tracked)) continue;
+      out.push({ kind: 'bill', id: bill.id, name: bill.name, date, amount: bill.amount, autopay: bill.autopay, paid, overdue: past });
+    }
+    for (const debt of data.debts) {
+      if (debt.balance <= 0 || effectiveDay(debt.dueDay, date) !== Number(date.slice(8, 10))) continue;
+      const paid = paymentsIn(debt, key) >= debt.minPayment;
+      if (past && (paid || debt.payments.length === 0)) continue;
+      out.push({ kind: 'debt', id: debt.id, name: debt.name, date, amount: debt.minPayment, paid, overdue: past });
+    }
+  }
+  return out;
+}
+
+// ---------- Health metrics ----------
+
+/** Splits a month into needs / wants / savings (the 50/30/20 guideline). */
+export function needsWantsSavings(data, key) {
+  const kind = Object.fromEntries(data.categories.map((c) => [c.id, c.kind]));
+  const income = recurringIncome(data) + monthTotals(data.transactions, key).income;
+  let needs = 0;
+  let wants = 0;
+  for (const b of data.bills) {
+    const monthly = toMonthly(b.amount, b.frequency);
+    if (kind[b.categoryId] === 'need') needs += monthly; else wants += monthly;
+  }
+  for (const [id, amount] of Object.entries(spendingByCategory(data.transactions, key))) {
+    if (kind[id] === 'need') needs += amount; else wants += amount;
+  }
+  // Required minimum payments are a need; anything extra counts toward savings.
+  needs += sum(data.debts, (d) => (d.balance > 0 || paymentsIn(d, key) > 0 ? d.minPayment : 0));
+  const savings = income - needs - wants;
+  const pct = (v) => (income > 0 ? v / income : 0);
+  return { income, needs, wants, savings, needsPct: pct(needs), wantsPct: pct(wants), savingsPct: pct(savings) };
+}
+
+/** Typical essential monthly costs, for sizing an emergency fund. */
+export function essentialMonthly(data, todayIso) {
+  const kind = Object.fromEntries(data.categories.map((c) => [c.id, c.kind]));
+  const bills = sum(data.bills.filter((b) => kind[b.categoryId] === 'need'), (b) => toMonthly(b.amount, b.frequency));
+  const avg = categoryAverages(data.transactions, { endMonth: addMonths(monthOf(todayIso), -1), months: 3 });
+  const spending = sum(Object.entries(avg.byCategory), ([id, v]) => (kind[id] === 'need' ? v : 0));
+  return bills + spending + debtStats(data.debts).totalMinimum;
+}
+
+// ---------- Planned events: trips, holidays, extra income ----------
+
+/** Easter Sunday for a year (Gregorian computus), e.g. 2027 -> '2027-03-28'. */
+export function easterSunday(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/** The month (1-12) an event falls in for a given year; Easter moves between March and April. */
+export function eventMonth(event, year) {
+  return event.anchor === 'easter' ? Number(easterSunday(year).slice(5, 7)) : event.month;
+}
+
+export function eventsInMonth(data, key) {
+  const year = Number(key.slice(0, 4));
+  const month = Number(key.slice(5, 7));
+  return data.events.filter((e) => (e.year === null || e.year === year) && eventMonth(e, year) === month);
+}
+
+/**
+ * Event occurrences over the next `months` months (this month first), with how
+ * much to set aside each month from now to have the money ready in time.
+ */
+export function upcomingEvents(data, todayIso, months = 24) {
+  const current = monthOf(todayIso);
+  const out = [];
+  for (let i = 0; i < months; i++) {
+    const key = addMonths(current, i);
+    for (const event of eventsInMonth(data, key)) {
+      out.push({ event, key, monthsAway: i, setAside: event.type === 'expense' ? Math.ceil(event.amount / Math.max(1, i)) : 0 });
+    }
+  }
+  return out;
+}
+
+/** Monthly amount to put aside now so every planned expense in the next year is covered. */
+export function monthlySetAside(data, todayIso) {
+  const seen = new Set();
+  let total = 0;
+  for (const item of upcomingEvents(data, todayIso, 12)) {
+    if (seen.has(item.event.id) || item.event.type !== 'expense') continue;
+    seen.add(item.event.id);
+    total += item.setAside;
+  }
+  return total;
+}
+
+/** Months in the past year where a category spiked - e.g. last July's travel. */
+export function seasonalSpikes(data, todayIso, categoryIds = ['travel', 'gifts', 'entertainment', 'shopping']) {
+  const end = addMonths(monthOf(todayIso), -1);
+  const first = firstMonth(data.transactions, 'expense');
+  if (!first) return [];
+  const usable = monthsEnding(end, 12).filter((k) => k >= first);
+  if (usable.length < 3) return [];
+  const totals = {};
+  for (const t of data.transactions) {
+    const key = monthOf(t.date);
+    if (t.type !== 'expense' || !usable.includes(key) || !categoryIds.includes(t.categoryId)) continue;
+    totals[t.categoryId] = totals[t.categoryId] || {};
+    totals[t.categoryId][key] = (totals[t.categoryId][key] || 0) + t.amount;
+  }
+  const typicalMonth = categoryAverages(data.transactions, { endMonth: end, months: 12 }).total;
+  const out = [];
+  for (const [id, byMonth] of Object.entries(totals)) {
+    const average = sum(usable, (k) => byMonth[k] || 0) / usable.length;
+    for (const key of usable) {
+      const amount = byMonth[key] || 0;
+      if (amount > average * 1.8 && amount > typicalMonth * 0.1) out.push({ categoryId: id, key, amount, average: Math.round(average) });
+    }
+  }
+  return out.sort((a, b) => b.amount - a.amount);
+}
+
+// ---------- Next-year forecast ----------
+
+export const FORECAST_METHODS = {
+  seasonal: 'Same month last year (seasonal)',
+  avg3: '3-month average',
+  avg6: '6-month average',
+  avg12: '12-month average',
+};
+
+/** What a bill actually costs in a given month (yearly bills land in their due month). */
+export function billAmountInMonth(bill, month) {
+  switch (bill.frequency) {
+    case 'monthly': return bill.amount;
+    case 'semimonthly': return bill.amount * 2;
+    case 'quarterly': return (((month - bill.dueMonth) % 3) + 3) % 3 === 0 ? bill.amount : 0;
+    case 'yearly': return month === bill.dueMonth ? bill.amount : 0;
+    default: return toMonthly(bill.amount, bill.frequency);
+  }
+}
+
+/**
+ * Forecasts every month of `year` from your inputs:
+ *   income   - your salary today (plus an optional raise) and planned extra income
+ *              such as holiday pay or a bonus
+ *   spending - each category from the same month last year (seasonal), or from a
+ *              recent average, plus expected price increases; planned trips and
+ *              holidays replace last year's spending in their category that month
+ *   bills    - in the months they are actually due
+ *   debt     - month-by-month payments from your payoff plan
+ *   savings  - your goals' monthly amounts
+ * `overrides` fixes a category at a flat monthly amount.
+ */
+export function forecastYear(data, { year, method = 'seasonal', inflationPct = 3, raisePct = 0, overrides = {} }, todayIso) {
+  const currentKey = monthOf(todayIso);
+  const lastComplete = addMonths(currentKey, -1);
+  const factor = 1 + inflationPct / 100;
+  const salary = Math.round(recurringIncome(data) * (1 + raisePct / 100));
+  const average = categoryAverages(data.transactions, { endMonth: lastComplete, months: { avg3: 3, avg6: 6 }[method] || 12 });
+  const first = firstMonth(data.transactions, 'expense');
+  const basisYear = year - 1;
+  const seasonal = Array.from({ length: 12 }, (_, i) => {
+    const key = `${basisYear}-${pad(i + 1)}`;
+    return method === 'seasonal' && first && key >= first && key <= lastComplete
+      ? spendingByCategory(data.transactions, key) : null;
+  });
+  const sim = simulatePayoff(data.debts, data.settings.payoff);
+  const firstPayment = sim.timeline[1]?.paid ?? 0;
+  const savings = sum(data.goals.filter((g) => goalSaved(g) < g.target), (g) => g.monthly);
+
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    const key = `${year}-${pad(m)}`;
+    const base = seasonal[m - 1] || average.byCategory;
+    const categories = {};
+    for (const [id, amount] of Object.entries(base)) {
+      if (amount > 0) categories[id] = Math.round(amount * factor);
+    }
+    for (const [id, amount] of Object.entries(overrides)) {
+      if (Number.isFinite(amount)) categories[id] = amount;
+    }
+    const events = eventsInMonth(data, key);
+    let eventIncome = 0;
+    const eventSpending = {};
+    for (const e of events) {
+      if (e.type === 'income') eventIncome += e.amount;
+      else eventSpending[e.categoryId] = (eventSpending[e.categoryId] || 0) + e.amount;
+    }
+    // A planned trip replaces last year's spending in that category for the month.
+    Object.assign(categories, eventSpending);
+    for (const id of Object.keys(categories)) if (!categories[id]) delete categories[id];
+    const index = monthDiff(currentKey, key);
+    const debt = index <= 0 ? firstPayment : (sim.timeline[index]?.paid ?? (sim.feasible ? 0 : firstPayment));
+    const bills = sum(data.bills, (b) => billAmountInMonth(b, m));
+    const spending = sum(Object.values(categories));
+    const income = salary + eventIncome;
+    months.push({
+      key, income, salary, eventIncome, bills, debt, savings, spending, categories, events,
+      fromHistory: Boolean(seasonal[m - 1]),
+      leftover: income - bills - debt - savings - spending,
+    });
+  }
+
+  const ids = new Set(months.flatMap((mo) => Object.keys(mo.categories)));
+  const monthly = {};
+  const averages = {};
+  for (const id of ids) {
+    monthly[id] = months.map((mo) => mo.categories[id] || 0);
+    averages[id] = Math.round(sum(monthly[id]) / 12);
+  }
+  const totals = ['income', 'bills', 'debt', 'savings', 'spending', 'leftover']
+    .reduce((acc, k) => ({ ...acc, [k]: sum(months, (mo) => mo[k]) }), {});
+  const tightest = months.reduce((low, mo) => (mo.leftover < low.leftover ? mo : low), months[0]);
+  return {
+    year, method, inflationPct, raisePct, salary, basisYear, months, monthly, averages, totals, tightest,
+    monthsFromHistory: months.filter((mo) => mo.fromHistory).length,
+    averageMonths: average.months,
+  };
+}
+
+/** Planned vs actual spending per category, year to date (uses month-by-month plans when saved). */
+export function planVsActual(data, plan, todayIso) {
+  const currentKey = monthOf(todayIso);
+  const first = `${plan.year}-01`;
+  if (currentKey < first) return null;
+  const last = currentKey > `${plan.year}-12` ? `${plan.year}-12` : currentKey;
+  const months = monthDiff(first, last) + 1;
+  const actual = {};
+  for (const t of data.transactions) {
+    const key = monthOf(t.date);
+    if (t.type === 'expense' && key >= first && key <= last) actual[t.categoryId] = (actual[t.categoryId] || 0) + t.amount;
+  }
+  const plannedFor = (id) => (plan.monthly?.[id]
+    ? sum(plan.monthly[id].slice(0, months))
+    : (plan.categories[id] || 0) * months);
+  const ids = new Set([...Object.keys(plan.categories), ...Object.keys(plan.monthly || {}), ...Object.keys(actual)]);
+  const rows = [...ids].map((id) => {
+    const planned = plannedFor(id);
+    const spent = actual[id] || 0;
+    return { id, planned, actual: spent, difference: planned - spent };
+  }).sort((a, b) => b.planned - a.planned || b.actual - a.actual);
+  return {
+    months,
+    through: last,
+    inProgress: last === currentKey,
+    rows,
+    planned: sum(rows, (r) => r.planned),
+    actual: sum(rows, (r) => r.actual),
+  };
+}
+
+// ---------- Net worth, subscriptions, health check ----------
+
+export function netWorth(data) {
+  const assets = sum(data.assets, (a) => a.value);
+  const debts = sum(data.debts, (d) => d.balance);
+  return { assets, debts, net: assets - debts };
+}
+
+/**
+ * Charges that repeat about once a month at a similar amount (in 3 of the last 4
+ * months) and aren't already listed as bills - often forgotten subscriptions.
+ */
+export function detectRecurringCharges(data, todayIso) {
+  const keys = monthsEnding(monthOf(todayIso), 4);
+  const groups = new Map();
+  for (const t of data.transactions) {
+    if (t.type !== 'expense' || t.amount <= 0 || !t.note || !keys.includes(monthOf(t.date))) continue;
+    const merchant = merchantKey(t.note);
+    if (!merchant) continue;
+    if (!groups.has(merchant)) groups.set(merchant, []);
+    groups.get(merchant).push(t);
+  }
+  const billNames = data.bills.map((b) => merchantKey(b.name)).filter(Boolean);
+  const out = [];
+  for (const [merchant, list] of groups) {
+    const months = new Set(list.map((t) => monthOf(t.date)));
+    if (months.size < 3 || list.length > months.size * 1.5) continue;
+    const amounts = list.map((t) => t.amount).sort((a, b) => a - b);
+    if (amounts[amounts.length - 1] > amounts[0] * 1.25) continue;
+    if (billNames.some((n) => merchant.includes(n) || n.includes(merchant))) continue;
+    const typical = amounts[Math.floor(amounts.length / 2)];
+    const latest = [...list].sort((a, b) => b.date.localeCompare(a.date))[0];
+    out.push({ merchant, name: latest.note, amount: typical, yearly: typical * 12, months: months.size, categoryId: latest.categoryId, day: Number(latest.date.slice(8, 10)) });
+  }
+  return out.sort((a, b) => b.amount - a.amount);
+}
+
+/** A plain checklist of financial basics, each marked done or not with a short reason. */
+export function healthCheck(data, todayIso) {
+  const current = monthOf(todayIso);
+  const recent = [1, 2, 3].map((n) => addMonths(current, -n))
+    .filter((key) => data.transactions.some((t) => t.date.startsWith(key)));
+  const summaries = recent.map((key) => monthSummary(data, key, todayIso));
+  const income = sum(summaries, (s) => s.income);
+  const kept = sum(summaries, (s) => s.leftover + s.savings);
+  const essentials = essentialMonthly(data, todayIso);
+  const emergency = sum(data.goals.filter((g) => g.kind === 'emergency'), goalSaved);
+  const consumer = data.debts.filter((d) => d.balance > 0 && !['mortgage', 'student_loan'].includes(d.kind));
+  const monthlyIncome = recurringIncome(data);
+  const highRate = data.debts.filter((d) => d.balance > 0 && d.apr >= 15);
+  const topCategories = Object.entries(categoryAverages(data.transactions, { endMonth: addMonths(current, -1), months: 3 }).byCategory)
+    .sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => id);
+  return [
+    {
+      id: 'emergency',
+      label: 'Emergency fund covers 3 months of essentials',
+      ok: essentials > 0 && emergency >= essentials * 3,
+      detail: essentials > 0 ? `${(emergency / essentials).toFixed(1)} months covered so far.` : 'Add your bills and spending to size it.',
+    },
+    {
+      id: 'surplus',
+      label: 'Living within your means',
+      ok: summaries.length > 0 && summaries.every((s) => s.leftover >= 0),
+      detail: summaries.length ? `${summaries.filter((s) => s.leftover >= 0).length} of the last ${summaries.length} months ended with money left over.` : 'Track a month of spending to check.',
+    },
+    {
+      id: 'savings',
+      label: 'Saving at least 10% of income',
+      ok: income > 0 && kept / income >= 0.1,
+      detail: income > 0 ? `About ${Math.round((kept / income) * 100)}% kept or saved recently.` : 'Add your income to check.',
+    },
+    {
+      id: 'high-interest',
+      label: 'No high-interest debt (15% APR or more)',
+      ok: highRate.length === 0,
+      detail: highRate.length ? `${highRate.map((d) => d.name).join(', ')} - pay these down first.` : 'Nothing above 15% APR.',
+    },
+    {
+      id: 'consumer-debt',
+      label: 'Consumer debt payments under 20% of take-home pay',
+      ok: monthlyIncome > 0 && sum(consumer, (d) => d.minPayment) / monthlyIncome < 0.2,
+      detail: monthlyIncome > 0 ? `${Math.round((sum(consumer, (d) => d.minPayment) / monthlyIncome) * 100)}% of income (cards, car and personal loans).` : 'Add your income to check.',
+    },
+    {
+      id: 'budgets',
+      label: 'Budgets set for your biggest spending categories',
+      ok: topCategories.length > 0 && topCategories.every((id) => data.budgets[id] > 0),
+      detail: topCategories.length ? 'Based on your top 3 categories.' : 'Track some spending first.',
+    },
+    {
+      id: 'irregular',
+      label: 'Holidays and yearly costs are planned for',
+      ok: data.events.length > 0,
+      detail: data.events.length ? `${data.events.length} trips, holidays or extra costs planned.` : 'Add trips and holidays so they don\'t catch you off guard.',
+    },
+  ];
+}
+
+// ---------- Year in review ----------
+
+export function yearReview(data, year, todayIso) {
+  const currentKey = monthOf(todayIso);
+  const spending = Array(12).fill(0);
+  const income = Array(12).fill(0);
+  const byCategory = {};
+  for (const t of data.transactions) {
+    if (!t.date.startsWith(`${year}-`)) continue;
+    const m = Number(t.date.slice(5, 7)) - 1;
+    if (t.type === 'income') income[m] += t.amount;
+    else {
+      spending[m] += t.amount;
+      byCategory[t.categoryId] = (byCategory[t.categoryId] || 0) + t.amount;
+    }
+  }
+  const first = firstMonth(data.transactions);
+  const last = `${year}-12` < currentKey ? `${year}-12` : currentKey;
+  const start = first && first > `${year}-01` ? first : `${year}-01`;
+  const monthsCounted = first && start <= last ? monthDiff(start, last) + 1 : 0;
+  const total = sum(spending);
+  let peak = -1;
+  spending.forEach((v, i) => { if (v > 0 && (peak < 0 || v > spending[peak])) peak = i; });
+  return {
+    year,
+    spending,
+    income,
+    total,
+    monthsCounted,
+    monthlyAverage: monthsCounted ? Math.round(total / monthsCounted) : 0,
+    peakMonth: peak >= 0 ? `${year}-${pad(peak + 1)}` : null,
+    byCategory,
+  };
+}
+
+// ---------- Insights ----------
+
+/** Plain-language observations about the month, most important first. */
+export function insights(data, todayIso, { money, date = (iso) => iso }) {
+  const out = [];
+  const key = monthOf(todayIso);
+  const s = monthSummary(data, key, todayIso);
+  const name = Object.fromEntries(data.categories.map((c) => [c.id, c.name]));
+
+  if (s.income === 0 && (data.bills.length || data.transactions.length)) {
+    out.push({ level: 'info', title: 'Add your income', detail: 'Add your take-home pay under Bills & income to see what you have left each month.' });
+  }
+  if (s.income > 0 && s.leftover < 0) {
+    out.push({
+      level: 'danger',
+      title: `You're ${money(-s.leftover)} over for this month`,
+      detail: 'Bills, debt payments, savings and spending add up to more than your income. Look for spending you can pause.',
+    });
+  } else if (s.income > 0 && s.hasProjection && s.projectedLeftover < 0) {
+    out.push({
+      level: 'warning',
+      title: `At this pace you'll overspend by ${money(-s.projectedLeftover)}`,
+      detail: `Try to keep spending under ${money(s.safePerDay)} a day for the rest of the month.`,
+    });
+  }
+
+  for (const d of data.debts) {
+    if (d.balance > 0 && d.apr > 0 && d.minPayment <= monthlyInterest(d)) {
+      out.push({
+        level: 'danger',
+        title: `${d.name}: the minimum doesn't cover interest`,
+        detail: `About ${money(monthlyInterest(d))} of interest is added each month, so paying ${money(d.minPayment)} won't shrink the balance.`,
+      });
+    }
+  }
+
+  const rows = budgetRows(data, key, todayIso).filter((r) => r.budget > 0 && r.spent > r.budget)
+    .sort((a, b) => (b.spent - b.budget) - (a.spent - a.budget));
+  for (const r of rows.slice(0, 3)) {
+    out.push({ level: 'warning', title: `${r.category.name} is ${money(r.spent - r.budget)} over budget`, detail: `Spent ${money(r.spent)} of ${money(r.budget)} this month.` });
+  }
+
+  if (s.hasProjection) {
+    const avg = categoryAverages(data.transactions, { endMonth: addMonths(key, -1), months: 3 });
+    if (avg.months >= 2) {
+      const pace = s.daysInMonth / s.dayOfMonth;
+      const spent = spendingByCategory(data.transactions, key);
+      const trending = Object.entries(spent)
+        .map(([id, amount]) => ({ id, projected: Math.round(amount * pace), avg: avg.byCategory[id] || 0 }))
+        // Ignore small swings: the extra must be at least 3% of a typical month's spending.
+        .filter((r) => r.avg > 0 && r.projected > r.avg * 1.3 && r.projected - r.avg > avg.total * 0.03)
+        .sort((a, b) => (b.projected - b.avg) - (a.projected - a.avg));
+      for (const r of trending.slice(0, 2)) {
+        out.push({
+          level: 'info',
+          title: `${name[r.id] || 'Other'} is running ${Math.round((r.projected / r.avg - 1) * 100)}% above normal`,
+          detail: `On pace for about ${money(r.projected)} this month vs. your ${money(r.avg)} average.`,
+        });
+      }
+    }
+  }
+
+  const overdue = upcomingPayments(data, todayIso, 4).filter((p) => p.overdue);
+  for (const p of overdue.slice(0, 2)) {
+    out.push({ level: 'warning', title: `${p.name} may be overdue`, detail: `It was due ${date(p.date)} and isn't marked paid.` });
+  }
+
+  const highApr = data.debts.filter((d) => d.balance > 0 && d.apr >= 20).sort((a, b) => b.apr - a.apr)[0];
+  if (highApr) {
+    out.push({
+      level: 'info',
+      title: `${highApr.name} has a high rate (${highApr.apr}% APR)`,
+      detail: 'Extra payments here save the most interest. A lower-rate balance transfer or asking your lender for a lower rate may also help.',
+    });
+  }
+
+  const essentials = essentialMonthly(data, todayIso);
+  const emergency = data.goals.filter((g) => g.kind === 'emergency');
+  const emergencySaved = sum(emergency, goalSaved);
+  if (essentials > 0 && emergencySaved < essentials) {
+    out.push({
+      level: 'info',
+      title: emergency.length ? 'Keep building your emergency fund' : 'Start an emergency fund',
+      detail: `One month of essentials is about ${money(essentials)}. Most guidance suggests 3-6 months; a small starter fund helps you avoid new debt when surprises hit.`,
+    });
+  }
+
+  if (s.income > 0 && s.isCurrent && s.dayOfMonth >= 20) {
+    const rate = (s.income - s.bills - s.debt - s.spending) / s.income;
+    if (rate >= 0.2) out.push({ level: 'good', title: `You're on track to keep ${Math.round(rate * 100)}% of your income`, detail: 'Nice work. Consider putting the extra toward a goal or a high-interest debt.' });
+  }
+
+  if (s.income > 0 && s.bills / s.income > 0.5) {
+    out.push({ level: 'warning', title: 'Fixed bills take more than half your income', detail: `Bills are ${Math.round((s.bills / s.income) * 100)}% of income. Housing, car and subscription costs are the usual places to look.` });
+  }
+
+  return out;
+}
