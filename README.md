@@ -19,9 +19,18 @@ euros or pounds.
 - **Reports and averages.** Spending per category for last month and the 3-, 6- and 12-month averages, a 12-month trend, a "typical month", a 50/30/20 check, a year in review, and a **financial health checklist**.
 - **Savings goals** with an emergency-fund calculator, plus a **net worth** tracker.
 
+## Use it on your iPhone
+
+Open the live app in **Safari**, tap **Share**, then **Add to Home Screen**. Budget Vault
+then opens full screen with its own icon and a tab bar at the bottom, laid out for
+the phone. The first time you sign in from the Home Screen, the link in the email
+opens in Safari instead (iPhone keeps the two apart). Safari then shows a one-time
+code: copy it, go back to Budget Vault and tap **Paste**. Your budget is the same on
+every device you sign in on.
+
 ## Security in one paragraph
 
-You sign in with a one-time link sent to your email (it only works in the browser that asked for it), then unlock your vault with a
+You sign in with a one-time link sent to your email (it only signs you in where you asked for it; opened anywhere else, it shows a code to paste back there), then unlock your vault with a
 **master password that never leaves your device**. Everything is encrypted in your
 browser (AES-256-GCM, with keys from PBKDF2-SHA256 at 600,000 rounds) before it is
 saved, so the server stores only scrambled data it cannot read. There is no
