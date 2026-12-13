@@ -28,6 +28,33 @@ opens in Safari instead (iPhone keeps the two apart). Safari then shows a one-ti
 code: copy it, go back to Budget Vault and tap **Paste**. Your budget is the same on
 every device you sign in on.
 
+## Use it on your phone and computer
+
+Sign in with the same email on both, and they stay in step by themselves:
+
+- **Changes reach your other devices within about 15 seconds** while the app is open,
+  and right away when you switch back to it. A short "Updated from your other device"
+  note tells you when that happens.
+- **Changes from two devices are combined, not overwritten.** Add purchases on your
+  phone while you plan on your computer, and both are kept. If both devices change
+  the same thing, the change saved last wins field by field, so a new amount from one
+  and a new note from the other both survive. Something edited on one device and
+  deleted on the other is kept, and debt payments recorded on either device all count.
+- **It works without a connection.** On a phone signed in with **Remember this device**
+  ticked, Budget Vault opens and unlocks with no signal. What you add is kept
+  (encrypted) on the phone, the top bar shows **Offline**, and it uploads by itself
+  when you're back online ("Back online. Your changes are uploaded.").
+
+Good to know:
+
+- The phone saves the app for offline use each time you open it online. After an
+  update (including this one), open it once online before relying on it offline.
+- Keep **Remember this device** ticked on your own phone. Without it, you have to
+  sign in again (online) after the app has been closed. A remembered sign-in lasts
+  30 days; after that, sign in again while online.
+- Don't sign out while the top bar says **Offline**: signing out deletes changes
+  that haven't uploaded yet. The app asks before it does.
+
 ## Security in one paragraph
 
 You sign in with a one-time link sent to your email (it only signs you in where you asked for it; opened anywhere else, it shows a code to paste back there), then unlock your vault with a
@@ -61,6 +88,11 @@ and deploys to GitHub Pages.
 app/                 The web app (static files, deployed to GitHub Pages)
   js/crypto.js       Encryption: key derivation, wrapping, AES-GCM
   js/supabase.js     Minimal client for Supabase Auth + the encrypted vault row
+  js/vault.js        Saving, syncing between devices, and changes made offline
+  js/merge.js        Combines changes made on two devices
+  js/device.js       The encrypted copy kept on this device
+  js/offline.js      Saves the app's own files so it opens without a connection
+  sw.js              Service worker that serves those saved files when offline
   js/finance.js      Budget maths: averages, payoff simulation, forecast, insights
   js/csv.js          Bank statement import/export
   js/views/          One file per page
