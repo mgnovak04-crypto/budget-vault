@@ -6,8 +6,8 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 
-const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const key = (process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
+let url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+let key = (process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
 
 function fail(message) {
   console.error(`::error::${message}`);
@@ -30,7 +30,12 @@ if (key) {
     }
   }
 }
-if (Boolean(url) !== Boolean(key)) fail('Set both SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (or neither).');
+if (Boolean(url) !== Boolean(key)) {
+  // Half-configured: deploy the setup page rather than failing the whole run.
+  console.log(`::warning::Only ${url ? 'SUPABASE_URL' : 'SUPABASE_PUBLISHABLE_KEY'} is set. Add the other repository variable, then run this workflow again.`);
+  url = '';
+  key = '';
+}
 
 await writeFile(new URL('../app/config.js', import.meta.url), `// Generated at deploy time by scripts/configure.mjs.
 export default Object.freeze(${JSON.stringify({ supabaseUrl: url, supabasePublishableKey: key }, null, 2)});
