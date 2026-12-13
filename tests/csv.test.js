@@ -1,7 +1,7 @@
 import { test, assert } from './harness.js';
 import {
   parseCSV, detectDelimiter, parseDate, guessDateFormat, guessColumns, hasHeaderRow, merchantKey, guessCategory,
-  buildImport, toCSV,
+  buildImport, toCSV, decodeText,
 } from '../app/js/csv.js';
 import { parseMoney, centsToInput, money, moneyPlaceholder, setMoneyFormat, detectCurrency } from '../app/js/format.js';
 import { createEmptyData } from '../app/js/store.js';
@@ -66,6 +66,21 @@ test('Norwegian bank exports: columns, dotted dates, amounts and merchants', () 
   assert.equal(proposal[2].categoryId, 'transportation');
   assert.equal(proposal[2].amount, 1_249_00);
   assert.equal(proposal[3].categoryId, 'other', '"NAVY" must not match the "Vy" railway keyword');
+});
+
+test('statements saved as Latin-1, UTF-8 or UTF-16 keep æ, ø and å', () => {
+  const text = 'Dato;Beløp;Tekst\n01.12.2026;-345,50;REMA 1000 GRÜNERLØKKA\n02.12.2026;-89,00;Kaffe på hjørnet\n';
+  const latin1 = Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+  const utf8 = new TextEncoder().encode(text);
+  const utf8Bom = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8]);
+  const utf16 = new Uint8Array([0xff, 0xfe, ...Array.from(text).flatMap((ch) => [ch.charCodeAt(0) & 0xff, ch.charCodeAt(0) >> 8])]);
+  for (const [name, bytes] of Object.entries({ latin1, utf8, utf8Bom, utf16 })) {
+    assert.equal(decodeText(bytes), text, name);
+    assert.equal(decodeText(bytes.buffer), text, `${name} (ArrayBuffer)`);
+  }
+  const rows = parseCSV(decodeText(latin1));
+  assert.deepEqual(guessColumns(rows[0]), { date: 0, description: 2, amount: 1, debit: -1, credit: -1 });
+  assert.equal(rows[1][2], 'REMA 1000 GRÜNERLØKKA');
 });
 
 test('parses quoted fields, escaped quotes, CRLF and a byte-order mark', () => {
