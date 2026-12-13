@@ -3,12 +3,13 @@
 import { h, icon, modal, field, input, moneyInput, select, errorText, toast } from '../dom.js';
 import { money, moneyCompact, parseMoney, centsToInput, monthLabel, monthName } from '../format.js';
 import { netWorth, monthOf } from '../finance.js';
-import { ASSET_KINDS, uid } from '../store.js';
+import { ASSET_KINDS, uid, applyEdits } from '../store.js';
 import { card, stat, empty, addButton } from './common.js';
 import { lineChart, legend } from '../charts.js';
 
 function assetDialog(ctx, existing) {
   const item = existing || { name: '', kind: 'savings', value: null };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ required: true, maxlength: 60, placeholder: 'e.g. Savings account, Index fund, Car', value: item.name });
   const kind = select(Object.entries(ASSET_KINDS), item.kind);
   const value = moneyInput({ required: true, value: item.value != null ? centsToInput(item.value) : '' });
@@ -38,7 +39,7 @@ function assetDialog(ctx, existing) {
     const record = { id: existing?.id || uid(), name: name.value.trim(), kind: kind.value, value: cents };
     ctx.update((d) => {
       const i = d.assets.findIndex((a) => a.id === record.id);
-      if (i >= 0) d.assets[i] = record; else d.assets.push(record);
+      if (i >= 0) d.assets[i] = applyEdits(d.assets[i], before, record); else d.assets.push(record);
       recordSnapshot(d, ctx.today);
     });
     dlg.close();

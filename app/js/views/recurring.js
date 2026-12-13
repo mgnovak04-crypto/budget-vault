@@ -1,7 +1,7 @@
 import { h, icon, modal, field, input, moneyInput, select, checkbox, errorText, toast } from '../dom.js';
 import { money, parseMoney, centsToInput } from '../format.js';
 import { toMonthly, recurringIncome, fixedBills, monthOf, detectRecurringCharges } from '../finance.js';
-import { categoryName, categoryOptions, uid } from '../store.js';
+import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import {
   cardWithActions, stat, empty, addButton, iconButton, FREQUENCY_OPTIONS, frequencyLabel, DAY_OPTIONS,
   MONTH_OPTIONS, ordinal,
@@ -9,6 +9,7 @@ import {
 
 function incomeDialog(ctx, existing) {
   const item = existing || { name: '', amount: null, frequency: 'biweekly' };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ name: 'name', required: true, maxlength: 60, placeholder: 'e.g. Paycheck', value: item.name });
   const amount = moneyInput({ name: 'amount', required: true, value: item.amount != null ? centsToInput(item.amount) : '' });
   const frequency = select(FREQUENCY_OPTIONS, item.frequency);
@@ -47,7 +48,7 @@ function incomeDialog(ctx, existing) {
     const record = { id: existing?.id || uid(), name: name.value.trim(), amount: cents, frequency: frequency.value };
     ctx.update((d) => {
       const i = d.incomes.findIndex((x) => x.id === record.id);
-      if (i >= 0) d.incomes[i] = record; else d.incomes.push(record);
+      if (i >= 0) d.incomes[i] = applyEdits(d.incomes[i], before, record); else d.incomes.push(record);
     });
     dlg.close();
     toast(existing ? 'Income saved.' : 'Income added.');
@@ -57,6 +58,7 @@ function incomeDialog(ctx, existing) {
 
 function billDialog(ctx, existing, preset = {}) {
   const item = existing || { name: '', amount: null, frequency: 'monthly', dueDay: 1, dueMonth: 1, categoryId: 'housing', autopay: false, paid: {}, ...preset };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ name: 'name', required: true, maxlength: 60, placeholder: 'e.g. Rent, Car insurance, Netflix', value: item.name });
   const amount = moneyInput({ name: 'amount', required: true, value: item.amount != null ? centsToInput(item.amount) : '' });
   const frequency = select(FREQUENCY_OPTIONS, item.frequency);
@@ -119,7 +121,7 @@ function billDialog(ctx, existing, preset = {}) {
     };
     ctx.update((d) => {
       const i = d.bills.findIndex((x) => x.id === record.id);
-      if (i >= 0) d.bills[i] = record; else d.bills.push(record);
+      if (i >= 0) d.bills[i] = applyEdits(d.bills[i], before, record); else d.bills.push(record);
     });
     dlg.close();
     toast(existing ? 'Bill saved.' : 'Bill added.');
