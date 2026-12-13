@@ -1,0 +1,13 @@
+{
+  "name": "Budget Vault",
+  "short_name": "Budget Vault",
+  "description": "A private, end-to-end encrypted budget, spending and debt payoff planner.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f9f9f7",
+  "theme_color": "#f9f9f7",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
