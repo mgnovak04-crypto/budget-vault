@@ -5,7 +5,7 @@ import {
 import { money, parseMoney, centsToInput, dateLabel, monthLabel, plural } from '../format.js';
 import { categoryName, categoryOptions, uid } from '../store.js';
 import { monthOf } from '../finance.js';
-import { parseCSV, guessColumns, guessDateFormat, hasHeaderRow, buildImport, toCSV } from '../csv.js';
+import { decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, buildImport, toCSV } from '../csv.js';
 import { card, empty } from './common.js';
 
 // Filters persist while you move between months.
@@ -173,7 +173,7 @@ async function importDialog(ctx) {
     toast('That file is larger than 5 MB. Export a shorter date range from your bank.', 'error');
     return;
   }
-  const rows = parseCSV(await file.text());
+  const rows = parseCSV(decodeText(await file.arrayBuffer()));
   if (rows.length < 1) {
     toast("That file doesn't contain any rows.", 'error');
     return;
