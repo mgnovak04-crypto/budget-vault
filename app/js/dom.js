@@ -138,6 +138,8 @@ export function modal(title, content, { wide = false, onClose } = {}) {
     finished = true;
     dialog.remove();
     onClose?.();
+    // Lets the app show changes from another device that waited while this was open.
+    document.dispatchEvent(new Event('modal-closed'));
   }
   function close() {
     if (dialog.open) dialog.close();

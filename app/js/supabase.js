@@ -273,6 +273,11 @@ export function createClient({ url, key }) {
       return session ? session.user : null;
     },
 
+    /** True when this device was remembered at sign-in (the session survives closing the app). */
+    get remember() {
+      return Boolean(session?.remember);
+    },
+
     onSignedOut(fn) {
       signedOutListeners.add(fn);
       return () => signedOutListeners.delete(fn);
@@ -365,6 +370,11 @@ export function createClient({ url, key }) {
         const rows = await authed(`/rest/v1/vaults?select=*&user_id=eq.${userId()}`);
         return Array.isArray(rows) && rows.length ? rows[0] : null;
       },
+      /** The version and time of the last save, without the data: a cheap check for changes. */
+      async peek() {
+        const rows = await authed(`/rest/v1/vaults?select=version,updated_at&user_id=eq.${userId()}`);
+        return Array.isArray(rows) && rows.length ? { version: rows[0].version, updated_at: rows[0].updated_at } : null;
+      },
       async create(row) {
         const rows = await authed('/rest/v1/vaults', {
           method: 'POST',
@@ -373,11 +383,18 @@ export function createClient({ url, key }) {
         });
         return rows[0];
       },
-      /** Optimistic update: fails with code 'version_conflict' if another device saved first. */
-      async update(expectedVersion, patch) {
-        const rows = await authed(`/rest/v1/vaults?user_id=eq.${userId()}&version=eq.${Number(expectedVersion)}`, {
+      /**
+       * Optimistic update: replaces the row only while it is still the copy `expected`
+       * describes (same version and time of last save), so a save never lands on a copy
+       * this device hasn't seen - not even a vault that was started over and is back at
+       * version 1. Otherwise fails with code 'version_conflict'.
+       */
+      async update(expected, patch) {
+        const version = Number(expected.version);
+        const savedAt = encodeURIComponent(String(expected.updated_at));
+        const rows = await authed(`/rest/v1/vaults?user_id=eq.${userId()}&version=eq.${version}&updated_at=eq.${savedAt}`, {
           method: 'PATCH',
-          body: { ...patch, version: Number(expectedVersion) + 1 },
+          body: { ...patch, version: version + 1 },
           headers: { Prefer: 'return=representation' },
         });
         if (!Array.isArray(rows) || rows.length === 0) {

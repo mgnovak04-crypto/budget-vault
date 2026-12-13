@@ -1,130 +1,294 @@
-// Holds the unlocked vault in memory and saves every change - encrypted in the
-// browser first - back to Supabase. Saves are debounced, serialized, retried on
-// network errors, and use optimistic versioning so two devices can't silently
-// overwrite each other.
+// Holds the unlocked vault in memory and keeps it in step with the server and with
+// this device's copy:
+//  - every change is encrypted here, written to this device, then uploaded;
+//  - a save that finds a newer copy from another device merges the two and retries,
+//    so changes made on both devices are kept (see merge.js);
+//  - sync() checks cheaply for a newer copy and merges it in;
+//  - when there's no connection, changes wait on this device and are retried.
+// Saves and syncs run one at a time.
 
 import { encryptData, decryptData } from './crypto.js';
 import { normalizeData } from './store.js';
+import { mergeData, sameData } from './merge.js';
 
-export function createVaultSession({ client, userId, vaultKey, row, data, onStatus, dirty: startDirty = false }) {
+const SAVE_DELAY = 700;
+const RETRY_DELAY = 10_000;
+const MAX_ROUNDS = 5;
+
+// Thrown when the session was locked while a save or check was running; nothing to report.
+class ClosedError extends Error {
+  constructor() {
+    super('This vault is locked.');
+    this.name = 'ClosedError';
+  }
+}
+
+export class VaultGoneError extends Error {
+  constructor(reason) {
+    super(reason === 'deleted'
+      ? 'Your vault was deleted on another device.'
+      : 'Your vault was replaced on another device.');
+    this.name = 'VaultGoneError';
+    this.reason = reason;
+  }
+}
+
+/**
+ * Decrypts a vault row for unlocking and folds in changes this device hadn't
+ * uploaded yet (`record` from the device copy), merged with anything saved since.
+ * Returns { synced, data, dirty }: the server's data, the data to show, and whether
+ * the two differ (so the difference still has to be saved).
+ */
+export async function openVaultData({ vaultKey, userId, row, record }) {
+  const synced = normalizeData(await decryptData(vaultKey, row.ciphertext, userId));
+  let data = normalizeData(synced);
+  let dirty = false;
+  if (record?.pending) {
+    try {
+      const base = record.row?.ciphertext === row.ciphertext
+        ? synced
+        : normalizeData(await decryptData(vaultKey, record.row.ciphertext, userId));
+      const mine = normalizeData(await decryptData(vaultKey, record.pending, userId));
+      data = normalizeData(mergeData(base, mine, synced));
+      dirty = !sameData(data, synced);
+    } catch {
+      // Written for a vault that has since been replaced, so it can't be read any more.
+    }
+  }
+  return { synced, data, dirty };
+}
+
+/**
+ * onStatus(state, info): state is 'pending', 'saving', 'saved', 'offline' or 'error';
+ *   info.kept = the unsaved changes are stored on this device (they survive closing
+ *   the app), info.unsaved = there are changes not uploaded yet, info.cameBack = this
+ *   save uploaded changes made while offline.
+ * onRemoteChange(): newer data from another device was merged in.
+ * onGone(reason): 'deleted' or 'replaced' on another device; this session stops.
+ * isBusy(): true while the user is in the middle of editing; newer data then waits.
+ */
+export function createVaultSession({
+  client, userId, vaultKey, row, synced, data, dirty: startDirty = false,
+  device = null, keepCopy = false, onStatus, onRemoteChange, onGone, isBusy = () => false,
+}) {
   let key = vaultKey;
-  let version = row.version;
   let currentRow = row;
+  let base = synced ?? normalizeData(data); // the data as saved in currentRow
   let current = data;
   let dirty = startDirty;
-  let conflict = false;
+  let saving = false;
+  let gone = false;
+  let offline = false;
+  let kept = false;
+  let changes = 0; // counts edits, so an unchanged retry can reuse its encryption
+  let sealed = null; // { changes, snapshot, ciphertext } of the last attempt
   let timer = null;
-  let inflight = null;
+  let queue = Promise.resolve();
 
-  const status = (state, error) => onStatus?.(state, error);
+  const status = (state, info = {}) => onStatus?.(state, { unsaved: dirty, kept, ...info });
 
-  function schedule(delay = 700) {
-    clearTimeout(timer);
-    timer = setTimeout(() => { save().catch(() => {}); }, delay);
+  function exclusive(task) {
+    const run = queue.then(task);
+    queue = run.catch(() => {});
+    return run;
   }
 
-  async function save() {
+  function schedule(delay = SAVE_DELAY) {
+    clearTimeout(timer);
+    timer = setTimeout(() => { exclusive(doSave).catch(() => {}); }, delay);
+  }
+
+  // A new edit: not on this device or the server yet. While offline it keeps showing
+  // as offline (not yet kept) until the save attempt writes it to this device.
+  function changed(delay) {
+    changes += 1;
+    dirty = true;
+    kept = false;
+    status(offline ? 'offline' : 'pending');
+    schedule(delay);
+  }
+
+  async function keepOnDevice(pending) {
+    if (!device) return false;
+    if (!pending && !keepCopy) {
+      await device.delete(userId);
+      return false;
+    }
+    return device.put({ userId, row: currentRow, pending, savedAt: new Date().toISOString() });
+  }
+
+  function stillOpen() {
+    if (!key || gone) throw new ClosedError();
+  }
+
+  function stop(reason) {
+    gone = true;
+    clearTimeout(timer);
+    onGone?.(reason);
+    throw new VaultGoneError(reason);
+  }
+
+  // Merges a newer copy, saved by another device, into this one.
+  async function absorb(latest) {
+    stillOpen();
+    if (!latest) stop('deleted');
+    let theirs;
+    try {
+      theirs = normalizeData(await decryptData(key, latest.ciphertext, userId));
+    } catch {
+      stillOpen(); // locked meanwhile, which says nothing about the vault
+      stop('replaced');
+    }
+    stillOpen();
+    const before = current;
+    const merged = normalizeData(mergeData(base, before, theirs));
+    currentRow = latest;
+    base = theirs;
+    current = merged;
+    changes += 1;
+    dirty = !sameData(merged, theirs);
+    if (!dirty) {
+      kept = false;
+      await keepOnDevice(null);
+    }
+    if (!sameData(before, merged)) onRemoteChange?.();
+  }
+
+  async function doSave() {
     clearTimeout(timer);
     timer = null;
-    while (inflight) {
-      try { await inflight; } catch { /* handled by the first caller */ }
-    }
-    if (!dirty || conflict || !key) return;
-    dirty = false;
+    if (!dirty || !key || gone) return;
+    saving = true;
     status('saving');
-    inflight = (async () => {
-      const ciphertext = await encryptData(key, current, userId);
-      const updated = await client.vaults.update(version, { ciphertext });
-      version = updated.version;
-      currentRow = updated;
-    })();
     try {
-      await inflight;
-      if (dirty) {
-        status('pending');
-        schedule();
-      } else status('saved');
+      for (let round = 1; ; round += 1) {
+        dirty = false;
+        if (sealed?.changes !== changes) {
+          const snapshot = structuredClone(current);
+          const ciphertext = await encryptData(key, snapshot, userId);
+          stillOpen();
+          sealed = { changes, snapshot, ciphertext };
+          kept = await keepOnDevice(ciphertext);
+          stillOpen();
+        }
+        try {
+          currentRow = await client.vaults.update(currentRow, { ciphertext: sealed.ciphertext });
+          stillOpen();
+          base = sealed.snapshot;
+          break;
+        } catch (err) {
+          if (err instanceof ClosedError) throw err;
+          dirty = true;
+          if (err.code !== 'version_conflict' || round >= MAX_ROUNDS) throw err;
+          await absorb(await client.vaults.get());
+          if (!dirty) break;
+        }
+      }
     } catch (err) {
-      dirty = true;
-      if (err.code === 'version_conflict') {
-        conflict = true;
-        status('conflict', err);
-      } else {
-        status('error', err);
-        schedule(10_000);
+      if (!(err instanceof VaultGoneError || err instanceof ClosedError)) {
+        dirty = true;
+        offline = err.code === 'network';
+        status(offline ? 'offline' : 'error', { error: err });
+        schedule(RETRY_DELAY);
       }
       throw err;
     } finally {
-      inflight = null;
+      saving = false;
     }
+    const cameBack = offline;
+    offline = false;
+    if (dirty) {
+      status('pending');
+      schedule();
+      return;
+    }
+    kept = false;
+    await keepOnDevice(null);
+    status(dirty ? 'pending' : 'saved', { cameBack });
+  }
+
+  async function doSync() {
+    if (!key || gone) return false;
+    let merged = false;
+    try {
+      const head = await client.vaults.peek();
+      stillOpen();
+      if (offline && !dirty) {
+        offline = false;
+        status('saved');
+      }
+      const newer = !head || head.version !== currentRow.version || head.updated_at !== currentRow.updated_at;
+      if (newer && !isBusy()) {
+        await absorb(head ? await client.vaults.get() : null);
+        merged = true;
+      }
+    } catch (err) {
+      if (err.code === 'network' && key && !gone) {
+        offline = true;
+        status('offline', { error: err });
+      }
+      throw err;
+    }
+    if (dirty) await doSave();
+    return merged;
+  }
+
+  async function doUpdateKeys(patch, newKey) {
+    stillOpen();
+    await doSave();
+    for (let round = 1; ; round += 1) {
+      try {
+        currentRow = await client.vaults.update(currentRow, patch);
+        stillOpen();
+        break;
+      } catch (err) {
+        if (err instanceof ClosedError || err.code !== 'version_conflict' || round >= 2) throw err;
+        await absorb(await client.vaults.get());
+        await doSave();
+      }
+    }
+    if (newKey) key = newKey;
+    if (!dirty) await keepOnDevice(null);
   }
 
   if (dirty) schedule(0);
+  else keepOnDevice(null).catch(() => {});
 
   return {
     get data() { return current; },
     get row() { return currentRow; },
-    get hasUnsaved() { return dirty || Boolean(inflight); },
-    get hasConflict() { return conflict; },
+    get hasUnsaved() { return dirty || saving; },
 
     update(mutator) {
-      if (!key) return;
+      if (!key || gone) return;
       mutator(current);
-      dirty = true;
-      status('pending');
-      schedule();
+      changed(SAVE_DELAY);
     },
 
     replaceData(next) {
+      if (!key || gone) return;
       current = normalizeData(next);
-      dirty = true;
-      status('pending');
-      schedule(0);
+      changed(0);
     },
 
     /** Saves now. Resolves when saved; rejects if it couldn't be. */
-    flush: () => save(),
+    flush: () => exclusive(doSave),
 
-    async reloadLatest() {
-      const latest = await client.vaults.get();
-      if (!latest) throw new Error('Your vault was deleted on another device.');
-      current = normalizeData(await decryptData(key, latest.ciphertext, userId));
-      version = latest.version;
-      currentRow = latest;
-      dirty = false;
-      conflict = false;
-      status('saved');
-    },
-
-    async overwriteWithMine() {
-      const latest = await client.vaults.get();
-      if (!latest) throw new Error('Your vault was deleted on another device.');
-      version = latest.version;
-      conflict = false;
-      dirty = true;
-      await save();
-    },
+    /** Checks for a newer copy from another device; resolves true if one was merged in. */
+    sync: () => exclusive(doSync),
 
     /** Saves new key-wrapping material (password or recovery key changes). */
-    async updateKeys(patch, newKey) {
-      if (dirty) await save();
-      if (conflict) throw new Error('Resolve the sync conflict first, then try again.');
-      const updated = await client.vaults.update(version, patch);
-      version = updated.version;
-      currentRow = updated;
-      if (newKey) key = newKey;
-    },
+    updateKeys: (patch, newKey) => exclusive(() => doUpdateKeys(patch, newKey)),
 
-    /** Encrypts unsaved changes so they survive locking without keeping the key. */
-    async sealPending() {
-      if (!dirty || !key) return null;
-      return encryptData(key, current, userId);
-    },
+    /** Removes this device's copy (signing out, deleting the account). */
+    forget: () => device?.delete(userId),
 
     lock() {
       clearTimeout(timer);
       key = null;
       current = null;
+      base = null;
+      sealed = null;
     },
   };
 }

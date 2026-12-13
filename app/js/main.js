@@ -1,14 +1,17 @@
-// App controller: sign-in -> unlock -> the app, plus routing, auto-lock and saving.
+// App controller: sign-in -> unlock -> the app, plus routing, auto-lock, saving and
+// keeping in step with the person's other devices.
 
 import config from '../config.js';
-import { h, fill, icon, modal, toast } from './dom.js';
+import { h, fill, icon, toast, confirmDialog } from './dom.js';
 import { createClient, parseSignInInput } from './supabase.js';
-import { createVaultKeys, decryptData, encryptData, rewrapWithNewPassword, unlockWithPassword } from './crypto.js';
+import { createVaultKeys, encryptData, rewrapWithNewPassword, unlockWithPassword } from './crypto.js';
 import { createEmptyData, normalizeData } from './store.js';
 import { detectCurrency, monthLabel, setMoneyFormat, today } from './format.js';
 import { addMonths, monthOf } from './finance.js';
 import { hideTip } from './charts.js';
-import { createVaultSession } from './vault.js';
+import { createVaultSession, openVaultData } from './vault.js';
+import { createDeviceStore } from './device.js';
+import { enableOffline } from './offline.js';
 import * as auth from './views/auth.js';
 import { dashboardView } from './views/dashboard.js';
 import { transactionsView } from './views/transactions.js';
@@ -56,12 +59,19 @@ const TABS = ['dashboard', 'transactions', 'budgets', 'debts'];
 const state = {
   client: null,
   vault: null,
+  userId: null, // whose vault is open, or being opened
   els: null,
   month: monthOf(today()),
   lastActivity: Date.now(),
   idleTimer: null,
-  pending: null, // { userId, ciphertext } - unsaved changes sealed at lock time
+  lastSync: 0,
+  remoteWaiting: false, // newer data arrived during an edit; shown when the edit ends
+  syncWaiting: false, // a check ran during an edit, so newer data may still be waiting
+  device: createDeviceStore(), // this device's encrypted copy, for offline use (see device.js)
 };
+
+const OFFLINE_NOTICE = "No connection right now, so your budget opens from the copy on this device. Changes upload when you're back online.";
+const OPEN_WAIT = 8_000; // with a copy on this device, a weak connection doesn't block opening
 
 // ---------- Theme (a per-device display preference, not vault data) ----------
 
@@ -90,9 +100,13 @@ async function start() {
     return;
   }
   state.client = createClient({ url: config.supabaseUrl, key: config.supabasePublishableKey });
-  state.client.onSignedOut(() => {
+  state.client.onSignedOut(async () => {
     if (!state.els && !state.vault) return;
+    const userId = state.userId;
+    // Changes not uploaded yet stay (encrypted) on this device for the next sign-in.
+    if (state.vault?.hasUnsaved) await state.vault.flush().catch(() => {});
     teardown();
+    await forgetDeviceCopy(userId, { keepUnsaved: true });
     showSignIn('Your session ended. Please sign in again.');
   });
   if (await completeLinkSignIn()) return;
@@ -149,18 +163,63 @@ function showSignIn(notice) {
 }
 
 async function loadVault(notice) {
+  const user = state.client.user;
+  if (!user) { // the session ended meanwhile, e.g. "Try again" after it was refused
+    showSignIn('Please sign in again.');
+    return;
+  }
   auth.renderLoading(root, 'Opening your vault…');
+  const userId = user.id;
+  state.userId = userId;
+  const record = await state.device.get(userId);
   try {
-    const row = await state.client.vaults.get();
-    if (row) showUnlock(row, notice);
-    else showCreateVault();
+    const latest = state.client.vaults.get();
+    const row = await (record?.row ? withinTime(latest, OPEN_WAIT) : latest);
+    if (row) {
+      showUnlock(row, notice);
+    } else {
+      await forgetDeviceCopy(userId); // its vault no longer exists
+      showCreateVault();
+    }
   } catch (err) {
-    if (err.status === 401 || err.code === 'signed_out') {
+    if (err.status === 401 || err.code === 'signed_out' || !state.client.user) {
+      // The session ended (it expired, or was signed out on another device). As with
+      // any forced sign-out, this device's copy stays only if it holds unsaved changes.
+      await forgetDeviceCopy(userId, { keepUnsaved: true });
       showSignIn('Please sign in again.');
+      return;
+    }
+    // No connection (or a very slow one): open the copy kept on this device, if any.
+    if ((err.code === 'network' || err.code === 'timeout') && record?.row) {
+      showUnlock(record.row, notice, { offline: true });
       return;
     }
     auth.renderProblem(root, { message: err.message, onRetry: () => loadVault(notice), onSignOut: () => signOut() });
   }
+}
+
+function withinTime(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(Object.assign(new Error('The server is taking too long to answer.'), { code: 'timeout' }));
+    }, ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
+
+/**
+ * Removes this device's copy of a vault. With keepUnsaved, a copy that still holds
+ * changes not uploaded yet is kept, so they upload after the next sign-in.
+ */
+async function forgetDeviceCopy(userId, { keepUnsaved = false } = {}) {
+  if (!userId) return;
+  try {
+    if (keepUnsaved && (await state.device.get(userId))?.pending) return;
+    await state.device.delete(userId);
+  } catch { /* nothing kept */ }
 }
 
 function showCreateVault() {
@@ -181,31 +240,23 @@ function showCreateVault() {
       auth.renderRecoveryKey(root, {
         recoveryKey: keys.recoveryKey,
         email: state.client.user.email,
-        onDone: () => enterApp(row, keys.vaultKey, data),
+        onDone: () => enterApp(row, keys.vaultKey, { synced: normalizeData(data), data: normalizeData(data) }),
       });
     },
     onSignOut: () => signOut(),
   });
 }
 
-function showUnlock(row, notice) {
+function showUnlock(row, notice, { offline = false } = {}) {
   const userId = state.client.user.id;
   auth.renderUnlock(root, {
     email: state.client.user.email,
-    notice,
+    notice: offline ? [notice, OFFLINE_NOTICE].filter(Boolean).join(' ') : notice,
     onUnlock: async (password) => {
       const vaultKey = await unlockWithPassword(row, password, userId);
-      let data = normalizeData(await decryptData(vaultKey, row.ciphertext, userId));
-      let dirty = false;
-      // Restore changes that were sealed (encrypted) when the vault locked before they saved.
-      if (state.pending && state.pending.userId === userId) {
-        try {
-          data = normalizeData(await decryptData(vaultKey, state.pending.ciphertext, userId));
-          dirty = true;
-        } catch { /* stale or unreadable - keep the saved copy */ }
-        state.pending = null;
-      }
-      enterApp(row, vaultKey, data, { dirty });
+      // Folds in changes this device hadn't uploaded yet, merged with newer saves.
+      const opened = await openVaultData({ vaultKey, userId, row, record: await state.device.get(userId) });
+      enterApp(row, vaultKey, opened);
     },
     onForgot: () => showRecover(row),
     onSignOut: () => signOut(),
@@ -216,15 +267,21 @@ function showRecover(row) {
   const userId = state.client.user.id;
   auth.renderRecover(root, {
     onRecover: async (recoveryKey, newPassword) => {
-      const { kdf, wrappedKey, vaultKey } = await rewrapWithNewPassword(row, userId, { recoveryKey }, newPassword);
-      const data = normalizeData(await decryptData(vaultKey, row.ciphertext, userId));
-      const updated = await state.client.vaults.update(row.version, { kdf, wrapped_key: wrappedKey });
+      // Start from the newest copy, so another device's latest save isn't overwritten.
+      const latest = await state.client.vaults.get();
+      if (!latest) {
+        loadVault();
+        return;
+      }
+      const { kdf, wrappedKey, vaultKey } = await rewrapWithNewPassword(latest, userId, { recoveryKey }, newPassword);
+      const updated = await state.client.vaults.update(latest, { kdf, wrapped_key: wrappedKey });
+      const opened = await openVaultData({ vaultKey, userId, row: updated, record: await state.device.get(userId) });
       toast('Your master password was reset.');
-      enterApp(updated, vaultKey, data);
+      enterApp(updated, vaultKey, opened);
     },
     onErase: async () => {
       await state.client.vaults.remove();
-      state.pending = null;
+      await forgetDeviceCopy(userId);
       showCreateVault();
     },
     onBack: () => showUnlock(row),
@@ -233,24 +290,34 @@ function showRecover(row) {
 
 // ---------- The unlocked app ----------
 
-function enterApp(row, vaultKey, data, { dirty = false } = {}) {
-  state.vault = createVaultSession({
+function enterApp(row, vaultKey, { synced, data, dirty = false }) {
+  const session = createVaultSession({
     client: state.client,
     userId: state.client.user.id,
     vaultKey,
     row,
+    synced,
     data,
     dirty,
-    onStatus: setSaveStatus,
+    device: state.device,
+    keepCopy: state.client.remember, // kept between visits only on a remembered device
+    onStatus: (saveState, info) => { if (state.vault === session) setSaveStatus(saveState, info); },
+    onRemoteChange: () => { if (state.vault === session) remoteChanged(); },
+    onGone: (reason) => { if (state.vault === session) vaultGone(reason); },
+    isBusy: isEditing,
   });
-  setMoneyFormat(data.settings);
+  state.vault = session;
+  state.remoteWaiting = false;
+  setMoneyFormat(session.data.settings);
   state.month = monthOf(today());
   state.lastActivity = Date.now();
   clearInterval(state.idleTimer);
-  state.idleTimer = setInterval(checkIdle, 15_000);
+  state.idleTimer = setInterval(tick, 15_000);
   buildShell();
+  if (dirty) setSaveStatus('pending', { unsaved: true });
   if (!currentRouteId()) history.replaceState(null, '', '#/dashboard');
   render();
+  syncNow({ force: true }); // anything saved elsewhere since this copy was read
 }
 
 function currentRouteId() {
@@ -281,7 +348,10 @@ function buildShell() {
     icon('menu'), h('span', 'More'));
   const title = h('h1');
   const monthSwitch = h('div', { class: 'month-switch' });
-  const status = h('span', { class: 'save-status', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'dot' }), 'Saved');
+  const status = h('span', { class: 'save-status', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'dot' }), SAVE_LABELS.saved);
+  // On phones the sidebar (and its save status) is tucked away, so being offline or
+  // unable to save also shows in the top bar. Tapping it explains.
+  const badge = h('button', { type: 'button', class: 'status-badge', hidden: true, onclick: () => toast(badge.title) });
   const page = h('main', { class: 'page', id: 'page', tabindex: '-1' });
   const shell = h('div', { class: 'shell', onkeydown: (e) => { if (e.key === 'Escape') closeNav(true); } },
     h('aside', { class: 'sidebar', id: 'main-menu', 'aria-label': 'Navigation' },
@@ -296,13 +366,14 @@ function buildShell() {
     h('div', { class: 'main' },
       h('header', { class: 'topbar' },
         title,
+        badge,
         h('div', { class: 'spacer' }),
         monthSwitch),
       config.dev ? h('div', { class: 'callout warning dev-callout' },
         icon('info'), h('div', h('strong', 'Local demo mode'), 'Data is stored by the local test server on this computer, and sign-in codes are shown on screen instead of emailed.')) : null,
       page),
     h('nav', { class: 'tabbar', 'aria-label': 'Shortcuts' }, tabLinks, more));
-  state.els = { shell, title, monthSwitch, status, page, links: [...links, ...tabLinks], more };
+  state.els = { shell, title, monthSwitch, status, badge, page, links: [...links, ...tabLinks], more };
   root.replaceChildren(shell);
 }
 
@@ -358,7 +429,8 @@ function render({ keepScroll = false } = {}) {
 
 function context() {
   return {
-    data: state.vault.data,
+    // Live: newer data merged in from another device replaces the vault's data object.
+    get data() { return state.vault?.data; },
     today: today(),
     month: state.month,
     user: state.client.user,
@@ -367,6 +439,7 @@ function context() {
     setMonth,
     go: (id) => { location.hash = `#/${id}`; },
     update(mutator, { rerender = true } = {}) {
+      if (!state.vault) return; // locked while a dialog was finishing
       state.vault.update(mutator);
       if (rerender) render({ keepScroll: true });
     },
@@ -378,11 +451,15 @@ function context() {
     lock: (notice) => lock(notice),
     signOut: (scope) => signOut(scope),
     accountDeleted: () => {
+      const userId = state.userId;
       teardown();
+      forgetDeviceCopy(userId);
       showSignIn('Your account and all of its data were permanently deleted.');
     },
     vaultErased: () => {
+      const userId = state.userId;
       teardown();
+      forgetDeviceCopy(userId);
       showCreateVault();
     },
     getTheme,
@@ -390,45 +467,87 @@ function context() {
   };
 }
 
-// ---------- Saving status & conflicts ----------
+// ---------- Saving status ----------
 
-function setSaveStatus(saveState, error) {
-  const el = state.els?.status;
-  if (!el) return;
-  const labels = {
-    saved: 'Saved · encrypted',
-    pending: 'Unsaved changes…',
-    saving: 'Saving…',
-    error: 'Not saved yet - retrying',
-    conflict: 'Changed on another device',
-  };
-  el.className = `save-status ${saveState}`;
-  el.replaceChildren(h('span', { class: 'dot' }), labels[saveState] || '');
-  if (error && saveState === 'error') el.title = error.message;
-  else el.removeAttribute('title');
-  if (saveState === 'conflict') showConflict();
+const SAVE_LABELS = {
+  saved: 'Saved · encrypted',
+  pending: 'Unsaved changes…',
+  saving: 'Saving…',
+  error: 'Not saved yet - retrying',
+};
+
+function statusLabel(saveState, { unsaved, kept }) {
+  if (saveState !== 'offline') return SAVE_LABELS[saveState] || '';
+  if (!unsaved) return 'Offline';
+  return kept ? 'Offline · changes kept on this device' : 'Offline · not saved yet';
 }
 
-function showConflict() {
-  if (document.querySelector('dialog[data-conflict]')) return;
-  const error = h('p', { class: 'form-error', role: 'alert' });
-  const choose = (fn, message) => async () => {
-    try {
-      await fn();
-      dlg.close();
-      render({ keepScroll: true });
-      toast(message);
-    } catch (err) {
-      error.textContent = err.message;
-    }
-  };
-  const dlg = modal('Your budget changed on another device', h('div', { class: 'stack' },
-    h('p', 'Your vault was saved from another device or browser tab after you opened it here. Choose which version to keep.'),
-    error,
-    h('div', { class: 'modal-actions' },
-      h('button', { type: 'button', class: 'btn', onclick: choose(() => state.vault.reloadLatest(), 'Loaded the latest version.') }, 'Use the other version'),
-      h('button', { type: 'button', class: 'btn btn-primary', onclick: choose(() => state.vault.overwriteWithMine(), 'Saved this version.') }, 'Keep this version'))));
-  dlg.dialog.dataset.conflict = '1';
+function setSaveStatus(saveState, info = {}) {
+  const els = state.els;
+  if (!els) return;
+  const label = statusLabel(saveState, info);
+  els.status.className = `save-status ${saveState}`;
+  els.status.replaceChildren(h('span', { class: 'dot' }), label);
+  if (info.error && saveState === 'error') els.status.title = info.error.message;
+  else els.status.removeAttribute('title');
+
+  const badge = { offline: 'Offline', error: 'Not saved' }[saveState];
+  els.badge.hidden = !badge;
+  if (badge) {
+    els.badge.className = `status-badge ${saveState}`;
+    els.badge.replaceChildren(h('span', { class: 'dot' }), badge);
+    els.badge.title = label;
+    els.badge.setAttribute('aria-label', label);
+  }
+  if (saveState === 'saved' && info.cameBack) toast('Back online. Your changes are uploaded.');
+}
+
+// ---------- Keeping in step with the other device ----------
+
+/** Checks for a newer copy saved on another device (a tiny request when nothing changed). */
+function syncNow({ force = false } = {}) {
+  const session = state.vault;
+  if (!session || (!force && Date.now() - state.lastSync < 2_000)) return;
+  state.lastSync = Date.now();
+  if (isEditing()) state.syncWaiting = true; // newer data, if any, waits for the edit to end
+  session.sync().catch(() => { /* shown by the save status; tried again on the next check */ });
+}
+
+/** True mid-edit: newer data then waits instead of redrawing the page under the user. */
+function isEditing() {
+  if (document.querySelector('dialog[open]')) return true;
+  const el = document.activeElement;
+  return Boolean(el && state.els?.page.contains(el) && el.matches('input, select, textarea'));
+}
+
+function remoteChanged() {
+  if (isEditing()) {
+    state.remoteWaiting = true;
+    return;
+  }
+  state.remoteWaiting = false;
+  setMoneyFormat(state.vault.data.settings);
+  render({ keepScroll: true });
+  toast('Updated from your other device.');
+}
+
+function editingMayHaveEnded() {
+  if (!state.vault || isEditing()) return;
+  if (state.remoteWaiting) remoteChanged();
+  if (state.syncWaiting) {
+    state.syncWaiting = false;
+    syncNow({ force: true }); // a check waited for this edit
+  }
+}
+
+/** The vault was deleted, or started over with a new key, on another device. */
+function vaultGone(reason) {
+  const lost = state.vault?.hasUnsaved;
+  const userId = state.userId;
+  teardown();
+  forgetDeviceCopy(userId);
+  const what = reason === 'deleted' ? 'Your vault was deleted on another device.' : 'Your vault was replaced on another device.';
+  loadVault(lost ? `${what} Changes made here that hadn't been uploaded couldn't be kept.` : what);
 }
 
 // ---------- Locking, idle timeout, signing out ----------
@@ -438,9 +557,23 @@ for (const evt of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll']) {
 }
 document.addEventListener('visibilitychange', () => {
   if (!state.vault) return;
-  if (document.visibilityState === 'hidden') state.vault.flush().catch(() => {});
-  else checkIdle();
+  if (document.visibilityState === 'hidden') {
+    state.vault.flush().catch(() => {});
+  } else {
+    checkIdle();
+    syncNow(); // back in the app: pick up what the other device saved meanwhile
+  }
 });
+window.addEventListener('focus', () => syncNow());
+window.addEventListener('online', () => syncNow({ force: true }));
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted || !state.vault) return;
+  checkIdle();
+  syncNow({ force: true });
+});
+// When an edit ends, show what arrived from the other device while it was open.
+document.addEventListener('modal-closed', () => setTimeout(editingMayHaveEnded, 0));
+document.addEventListener('focusout', () => setTimeout(editingMayHaveEnded, 0));
 window.addEventListener('beforeunload', (e) => {
   if (state.vault?.hasUnsaved) {
     e.preventDefault();
@@ -453,6 +586,14 @@ function checkIdle() {
   if (!state.vault) return;
   const minutes = state.vault.data?.settings.autoLockMinutes || 15;
   if (Date.now() - state.lastActivity > minutes * 60_000) lock('Locked after inactivity.');
+}
+
+// Every 15 seconds while unlocked: auto-lock, then a check for the other device's changes.
+function tick() {
+  checkIdle();
+  if (!state.vault || document.visibilityState !== 'visible') return;
+  editingMayHaveEnded();
+  syncNow();
 }
 
 function closeOverlays() {
@@ -470,32 +611,53 @@ function teardown() {
   state.vault?.lock();
   state.vault = null;
   state.els = null;
+  state.remoteWaiting = false;
+  state.syncWaiting = false;
 }
 
 async function lock(notice = 'Your vault is locked.') {
-  if (!state.vault) return;
-  const vault = state.vault;
-  try { await vault.flush(); } catch { /* sealed below */ }
-  const sealed = await vault.sealPending().catch(() => null);
-  if (sealed) {
-    state.pending = { userId: state.client.user.id, ciphertext: sealed };
-    notice = `${notice} Some changes weren't saved yet; they'll be saved after you unlock.`;
-  }
-  const lastRow = vault.row;
+  const session = state.vault;
+  if (!session) return;
+  // What can't be uploaded now is kept (encrypted) on this device by the save attempt.
+  if (session.hasUnsaved) await session.flush().catch(() => {});
+  if (state.vault !== session) return; // already locked or signed out meanwhile
+  const unsaved = session.hasUnsaved;
+  const lastRow = session.row;
   teardown();
+  if (unsaved) notice = `${notice} Some changes haven't been uploaded yet. They're kept on this device and upload after you unlock.`;
   let row = lastRow;
-  try { row = (await state.client.vaults.get()) || lastRow; } catch { /* offline - use what we had */ }
-  showUnlock(row, notice);
+  let offline = false;
+  try {
+    row = (await state.client.vaults.get()) || lastRow;
+  } catch (err) {
+    offline = err.code === 'network';
+  }
+  showUnlock(row, notice, { offline });
 }
 
 async function signOut(scope = 'local') {
-  if (state.vault?.hasUnsaved) {
-    try { await state.vault.flush(); } catch { /* signing out anyway */ }
+  const session = state.vault;
+  const userId = state.userId;
+  if (session?.hasUnsaved) await session.flush().catch(() => {});
+  if (state.vault !== session) return; // locked or signed out meanwhile
+  // Signing out removes this device's copy, so say so if it holds changes not uploaded yet.
+  const unsaved = session ? session.hasUnsaved : Boolean(userId && (await state.device.get(userId))?.pending);
+  if (unsaved) {
+    const ok = await confirmDialog({
+      title: 'Sign out and lose unsaved changes?',
+      message: "Some changes on this device haven't been uploaded yet, and signing out deletes them. To keep them, cancel and open Budget Vault again when you're online.",
+      confirmLabel: 'Sign out anyway',
+      danger: true,
+    });
+    if (!ok || state.vault !== session) return;
   }
   teardown();
-  state.pending = null;
+  await forgetDeviceCopy(userId);
   if (state.client) await state.client.signOut(scope);
   showSignIn(scope === 'global' ? 'Signed out on every device.' : 'You are signed out.');
 }
 
 start();
+// Offline use is set up once the page has loaded, so it never slows the first screen.
+if (document.readyState === 'complete') enableOffline();
+else window.addEventListener('load', () => { enableOffline(); }, { once: true });
