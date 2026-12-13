@@ -1,0 +1,292 @@
+// Screens shown before the vault is open: sign in with an emailed code, create a
+// master password, save the recovery key, unlock, and recover.
+
+import { h, icon, field, input, passwordInput, checkbox, errorText, busy, downloadFile, toast, recoveryKeyBox } from '../dom.js';
+
+/** Clears a form's error message as soon as the person edits anything. */
+function clearOnInput(form, error) {
+  form.addEventListener('input', () => { error.textContent = ''; });
+  return form;
+}
+import { passwordStrength } from '../crypto.js';
+
+function layout(title, lead, body, { wide = false } = {}) {
+  return h('div', { class: 'auth' },
+    h('div', { class: ['auth-card', wide && 'wide'] },
+      h('div', { class: 'auth-brand' }, h('img', { src: 'icon.svg', alt: '' }), 'Budget Vault'),
+      h('h1', title),
+      lead ? h('p', { class: 'lead' }, lead) : null,
+      body,
+      h('div', { class: 'auth-foot' }, icon('shield'),
+        h('span', 'End-to-end encrypted. Your budget is encrypted on this device with your master password before it is saved, so no one else - not even the server - can read it.'))));
+}
+
+function notice(text, kind = 'info') {
+  return text ? h('div', { class: ['callout', kind] }, icon(kind === 'danger' ? 'alert' : 'info'), h('div', text)) : null;
+}
+
+export function renderLoading(root, message) {
+  root.replaceChildren(h('p', { class: 'boot' }, message));
+}
+
+export function renderProblem(root, { message, onRetry, onSignOut }) {
+  root.replaceChildren(layout('Something went wrong', null, h('div', { class: 'stack' },
+    notice(message, 'danger'),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: onRetry }, 'Try again'),
+      h('button', { type: 'button', class: 'btn', onclick: onSignOut }, 'Sign out')))));
+}
+
+export function renderNotConfigured(root) {
+  root.replaceChildren(layout('Almost ready', 'This copy of Budget Vault isn\'t connected to a Supabase project yet.',
+    h('div', { class: 'stack' },
+      h('ol', { class: 'step-list' },
+        h('li', 'Create a free Supabase project and run supabase/setup.sql in its SQL editor.'),
+        h('li', 'In your GitHub repository, add the variables SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.'),
+        h('li', 'Re-run the "Deploy to GitHub Pages" workflow.')),
+      h('p', { class: 'muted small' }, 'Full step-by-step instructions are in docs/SETUP.md in the project repository.'))));
+}
+
+// ---------- Sign in (email + one-time code) ----------
+
+export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode, onSignedIn }) {
+  let email = '';
+  let devCode = '';
+
+  function emailStep(info) {
+    const emailInput = input({ type: 'email', name: 'email', required: true, autocomplete: 'email', maxlength: 254, placeholder: 'you@example.com', value: email });
+    const error = errorText();
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Email me a sign-in code');
+    const form = h('form', { class: 'stack', novalidate: true }, notice(info), field('Email address', emailInput), error, submit);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      busy(submit, error, async () => {
+        const value = emailInput.value.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Error('Please enter a valid email address.');
+        const result = await sendCode(value);
+        devCode = dev && typeof result?.dev_code === 'string' ? result.dev_code : '';
+        email = value;
+        codeStep();
+      }, 'Sending…')();
+    });
+    root.replaceChildren(layout('Sign in', 'We\'ll email you a one-time code. New here? The same step creates your account.', form));
+    emailInput.focus();
+  }
+
+  function codeStep() {
+    const codeInput = input({
+      class: 'input code-input', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code',
+      required: true, maxlength: 10, placeholder: '••••••', 'aria-label': 'Sign-in code',
+    });
+    const remember = checkbox('Remember this device for 30 days', false);
+    const error = errorText();
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Verify and continue');
+    const resend = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true }, 'Resend code');
+    let seconds = 60;
+    const tick = () => {
+      if (!resend.isConnected) return;
+      seconds -= 1;
+      resend.disabled = seconds > 0;
+      resend.textContent = seconds > 0 ? `Resend code (${seconds}s)` : 'Resend code';
+      if (seconds > 0) setTimeout(tick, 1000);
+    };
+    setTimeout(tick, 0);
+    resend.addEventListener('click', busy(resend, error, async () => {
+      const result = await sendCode(email);
+      if (dev && typeof result?.dev_code === 'string') {
+        devCode = result.dev_code;
+        devNotice.replaceChildren(notice(`Local demo mode - no real email is sent. Your code is ${devCode}.`, 'warning'));
+      }
+      toast('A new code is on its way.');
+      seconds = 61;
+      setTimeout(tick, 0);
+    }));
+    const devNotice = h('div', {}, dev
+      ? notice(devCode
+        ? `Local demo mode - no real email is sent. Your code is ${devCode}.`
+        : 'Local demo mode: the code is printed in the terminal window running the dev server.', 'warning')
+      : null);
+    const form = h('form', { class: 'stack', novalidate: true },
+      dev ? devNotice : null,
+      field('6-digit code', codeInput, 'Codes expire after a short time. Check your spam folder if it doesn\'t arrive.'),
+      remember.el,
+      error,
+      submit,
+      h('div', { class: 'row between' },
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => emailStep() }, 'Use a different email'),
+        resend));
+    clearOnInput(form, error);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      busy(submit, error, async () => {
+        const code = codeInput.value.replace(/\s/g, '');
+        if (!/^\d{6,10}$/.test(code)) throw new Error('Enter the code from the email (numbers only).');
+        await verifyCode(email, code, remember.box.checked);
+        onSignedIn();
+      }, 'Verifying…')();
+    });
+    root.replaceChildren(layout('Check your email', h('span', 'We sent a code to ', h('strong', email), '.'), form));
+    codeInput.focus();
+  }
+
+  emailStep(message);
+}
+
+// ---------- Master password ----------
+
+function strengthMeter(passwordEl) {
+  const bars = [0, 1, 2, 3].map(() => h('i'));
+  const label = h('span', { class: 'field-hint' }, 'Use at least 12 characters. A few random words work well.');
+  const update = () => {
+    const result = passwordStrength(passwordEl.value);
+    bars.forEach((bar, i) => {
+      bar.className = passwordEl.value && i <= Math.max(0, result.score - 1) ? `on-${result.score}` : '';
+    });
+    label.textContent = passwordEl.value
+      ? `${result.label}${result.tips.length ? ` - ${result.tips[0]}` : ''}`
+      : 'Use at least 12 characters. A few random words work well.';
+    return result;
+  };
+  passwordEl.addEventListener('input', update);
+  return { el: h('div', { class: 'stack-sm' }, h('div', { class: 'strength', 'aria-hidden': 'true' }, bars), label), update };
+}
+
+function newPasswordFields() {
+  const pw = passwordInput({ name: 'new-password', autocomplete: 'new-password', required: true });
+  const confirm = passwordInput({ name: 'confirm-password', autocomplete: 'new-password', required: true });
+  const meter = strengthMeter(pw.input);
+  return {
+    nodes: [field('Master password', pw.el), meter.el, field('Confirm master password', confirm.el)],
+    focus: () => pw.input.focus(),
+    validate() {
+      const result = meter.update();
+      if (!result.acceptable) throw new Error(result.tips[0] || 'Please choose a stronger master password.');
+      if (pw.input.value !== confirm.input.value) throw new Error("The passwords don't match.");
+      return pw.input.value;
+    },
+  };
+}
+
+export function renderCreateVault(root, { email, onCreate, onSignOut }) {
+  const fields = newPasswordFields();
+  const ack = checkbox('I understand that if I forget my master password and lose my recovery key, no one can recover my data.', false);
+  const error = errorText();
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Create my encrypted vault');
+  const form = h('form', { class: 'stack', novalidate: true },
+    notice(`Signed in as ${email}. Now choose a master password. It's separate from your email sign-in: it encrypts your data on this device, and it is never sent anywhere.`),
+    ...fields.nodes,
+    ack.el,
+    error,
+    submit,
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: onSignOut }, 'Sign out'));
+  clearOnInput(form, error);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(submit, error, async () => {
+      const password = fields.validate();
+      if (!ack.box.checked) throw new Error('Please confirm you understand how recovery works.');
+      await onCreate(password);
+    }, 'Encrypting…')();
+  });
+  root.replaceChildren(layout('Create your master password', null, form));
+  fields.focus();
+}
+
+export function renderRecoveryKey(root, { recoveryKey, email, onDone, title = 'Save your recovery key' }) {
+  const saved = checkbox('I saved my recovery key somewhere safe.', false);
+  const done = h('button', { type: 'button', class: 'btn btn-primary btn-block', disabled: true, onclick: onDone }, 'Continue');
+  saved.box.addEventListener('change', () => { done.disabled = !saved.box.checked; });
+  const body = h('div', { class: 'stack' },
+    h('p', 'If you ever forget your master password, this key is the only way back into your data. Store it somewhere safe and offline - a password manager or a printed copy in a drawer.'),
+    recoveryKeyBox(recoveryKey),
+    h('div', { class: 'row' },
+      h('button', {
+        type: 'button',
+        class: 'btn',
+        onclick: async () => {
+          try {
+            await navigator.clipboard.writeText(recoveryKey);
+            toast('Recovery key copied.');
+          } catch {
+            toast('Copy failed - select the key and copy it manually.', 'error');
+          }
+        },
+      }, icon('copy'), 'Copy'),
+      h('button', {
+        type: 'button',
+        class: 'btn',
+        onclick: () => downloadFile('budget-vault-recovery-key.txt',
+          `Budget Vault recovery key\nAccount: ${email}\nCreated: ${new Date().toDateString()}\n\n${recoveryKey}\n\n`
+          + 'Keep this private. Anyone with this key and access to your email can open your vault.\n'),
+      }, icon('download'), 'Download')),
+    h('div', { class: 'callout warning' }, icon('alert'),
+      h('div', 'This is the only time it will be shown. You can create a new one later in Settings.')),
+    saved.el,
+    done);
+  root.replaceChildren(layout(title, null, body));
+}
+
+// ---------- Unlock & recover ----------
+
+export function renderUnlock(root, { email, notice: message, onUnlock, onForgot, onSignOut }) {
+  const pw = passwordInput({ name: 'password', autocomplete: 'current-password', required: true });
+  const error = errorText();
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Unlock');
+  const form = h('form', { class: 'stack', novalidate: true },
+    notice(message),
+    // A hidden username field helps password managers match the right entry.
+    h('input', { type: 'email', name: 'username', autocomplete: 'username', value: email, hidden: true, readonly: true }),
+    field('Master password', pw.el),
+    error,
+    submit,
+    h('div', { class: 'row between' },
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: onForgot }, 'Forgot master password?'),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: onSignOut }, 'Sign out')));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(submit, error, async () => {
+      if (!pw.input.value) throw new Error('Enter your master password.');
+      await onUnlock(pw.input.value);
+    }, 'Unlocking…')();
+  });
+  root.replaceChildren(layout('Unlock your vault', h('span', 'Signed in as ', h('strong', email), '.'), form));
+  pw.input.focus();
+}
+
+export function renderRecover(root, { onRecover, onErase, onBack }) {
+  const keyInput = input({ name: 'recovery-key', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', required: true });
+  const fields = newPasswordFields();
+  const error = errorText();
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Reset master password');
+  const form = h('form', { class: 'stack', novalidate: true },
+    field('Recovery key', keyInput, 'The 32-character key you saved when you created your vault.'),
+    ...fields.nodes,
+    error,
+    submit,
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: onBack }, 'Back to unlock'));
+  clearOnInput(form, error);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    busy(submit, error, async () => {
+      const password = fields.validate();
+      await onRecover(keyInput.value, password);
+    }, 'Resetting…')();
+  });
+
+  const eraseError = errorText();
+  const eraseInput = input({ autocomplete: 'off', 'aria-label': 'Type ERASE to confirm' });
+  const eraseBtn = h('button', { type: 'button', class: 'btn btn-danger-solid', disabled: true }, 'Erase my data and start over');
+  eraseInput.addEventListener('input', () => { eraseBtn.disabled = eraseInput.value.trim() !== 'ERASE'; });
+  eraseBtn.addEventListener('click', busy(eraseBtn, eraseError, () => onErase(), 'Erasing…'));
+  const erase = h('details', { class: 'disclosure' },
+    h('summary', 'Lost your recovery key too?'),
+    h('div', { class: 'stack' },
+      h('p', { class: 'small' }, 'Without your master password or recovery key, your data cannot be decrypted by anyone. You can erase the encrypted vault and start fresh with the same email.'),
+      field('Type ERASE to confirm', eraseInput),
+      eraseError,
+      eraseBtn));
+
+  root.replaceChildren(layout('Reset your master password', 'Use your recovery key to choose a new master password. Your data stays exactly as it is.',
+    h('div', { class: 'stack-lg' }, form, erase)));
+  keyInput.focus();
+}
