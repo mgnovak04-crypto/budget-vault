@@ -21,7 +21,7 @@ euros or pounds.
 
 ## Security in one paragraph
 
-You sign in with a one-time code sent to your email, then unlock your vault with a
+You sign in with a one-time link sent to your email (it only works in the browser that asked for it), then unlock your vault with a
 **master password that never leaves your device**. Everything is encrypted in your
 browser (AES-256-GCM, with keys from PBKDF2-SHA256 at 600,000 rounds) before it is
 saved, so the server stores only scrambled data it cannot read. There is no

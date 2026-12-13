@@ -11,7 +11,7 @@ the hosting provider, not the database, and not whoever runs the deployment.
 | Master password | Never leaves your device. It is stretched with **PBKDF2-HMAC-SHA256 (600,000 iterations, random 128-bit salt)**, then HKDF-SHA256 derives a key-encryption key. |
 | Data key | A random 256-bit key encrypts your data. It is stored only *wrapped* (encrypted) by your master-password key and, separately, by your recovery key, so changing your password never re-encrypts your data. In memory it is a non-extractable Web Crypto key. |
 | Recovery key | 160 random bits, shown once as 32 characters. It can unwrap the data key if you forget your master password. |
-| Sign-in | Passwordless: a one-time 6-digit code sent to your email by Supabase Auth. Opening the vault also needs the master password, so someone with only access to your email can't read your data. |
+| Sign-in | Passwordless: a one-time link (or code) sent to your email by Supabase Auth. Links use **PKCE**, so they only complete sign-in in the browser that requested them, and a forwarded or intercepted link is useless. Opening the vault also needs the master password, so someone with only access to your email can't read your data. |
 | Database | One row per user. Postgres Row Level Security limits every request to the signed-in user's own row; anonymous visitors have no access at all. A trigger enforces version numbers so two devices can't silently overwrite each other. |
 | Browser hardening | Strict Content Security Policy (only this site's own scripts, network access only to your Supabase project, no inline scripts or `eval`), Trusted Types enforced, no third-party JavaScript, no analytics or trackers, no cookies, `no-referrer`, and the app refuses to run inside frames. |
 | Sessions | Kept for the browser tab only, unless you choose "remember this device" (then up to 30 days). The vault auto-locks after inactivity (5-60 minutes) and wipes keys and data from memory. |
@@ -19,7 +19,7 @@ the hosting provider, not the database, and not whoever runs the deployment.
 
 ## What the server can see
 
-Supabase stores your **email address** (needed to send login codes), standard
+Supabase stores your **email address** (needed to send sign-in links), standard
 authentication metadata (sign-in times and IP addresses in its logs), the **size**
 of your encrypted vault, and **when** it changes. It cannot see amounts, names,
 categories, debts, or anything else inside the vault.
