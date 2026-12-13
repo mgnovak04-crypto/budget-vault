@@ -43,7 +43,7 @@ export function renderNotConfigured(root) {
       h('ol', { class: 'step-list' },
         h('li', 'Create a free Supabase project and run supabase/setup.sql in its SQL editor.'),
         h('li', 'In your GitHub repository, add the variables SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.'),
-        h('li', 'Re-run the "Deploy to GitHub Pages" workflow.')),
+        h('li', 'In the Actions tab, run "Test and deploy to GitHub Pages" again.')),
       h('p', { class: 'muted small' }, 'Full step-by-step instructions are in docs/SETUP.md in the project repository.'))));
 }
 
