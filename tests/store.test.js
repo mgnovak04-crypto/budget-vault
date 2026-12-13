@@ -1,5 +1,5 @@
 import { test, assert } from './harness.js';
-import { createEmptyData, normalizeData, slugify, uid, DEFAULT_CATEGORIES } from '../app/js/store.js';
+import { createEmptyData, normalizeData, slugify, uid, DEFAULT_CATEGORIES, applyEdits } from '../app/js/store.js';
 
 test('empty data has every section', () => {
   const data = createEmptyData();
@@ -104,4 +104,17 @@ test('trips, assets, net worth history and forecast settings are validated', () 
   assert.equal(data.plans[2027].method, 'avg3');
   assert.deepEqual(Object.keys(data.plans[2027].monthly), ['groceries'], 'monthly plans must have 12 values');
   assert.deepEqual(data.plans[2027].overrides, {});
+});
+
+test('applyEdits keeps fields the user didn\'t touch', () => {
+  const before = { id: 'd1', name: 'Card', balance: 1000000, apr: 20, payments: [] };
+  // While the edit dialog was open, a payment from the other device was merged in.
+  const live = { ...before, balance: 950000, payments: [{ id: 'p1', date: '2026-12-12', amount: 50000, note: '' }] };
+  const after = { ...structuredClone(before), name: 'Visa card' };
+  const result = applyEdits(live, before, after);
+  assert.equal(result.name, 'Visa card');
+  assert.equal(result.balance, 950000);
+  assert.deepEqual(result.payments.map((p) => p.id), ['p1']);
+  // Deleted on the other device meanwhile (or new): the edit is kept whole.
+  assert.deepEqual(applyEdits(undefined, before, after), after);
 });
