@@ -44,10 +44,48 @@ function loadStoredSession() {
   return null;
 }
 
+// ---------- PKCE for emailed sign-in links ----------
+// The verifier stays in this browser for up to an hour; the link's one-time code
+// is useless without it, so a forwarded or intercepted link can't sign anyone in.
+
+const PENDING_KEY = 'bv.pending-sign-in';
+const PENDING_MAX_AGE = 60 * 60 * 1000;
+
+function base64url(bytes) {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function pkcePair() {
+  const verifier = base64url(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64url(new Uint8Array(digest)) };
+}
+
+function savePending(value) {
+  try { globalThis.localStorage?.setItem(PENDING_KEY, JSON.stringify(value)); } catch { /* storage blocked */ }
+}
+
+function loadPending() {
+  try {
+    const value = JSON.parse(globalThis.localStorage?.getItem(PENDING_KEY) || 'null');
+    if (value && typeof value.verifier === 'string' && Date.now() - value.created < PENDING_MAX_AGE) return value;
+  } catch { /* corrupt entry */ }
+  return null;
+}
+
+function clearPending() {
+  try { globalThis.localStorage?.removeItem(PENDING_KEY); } catch { /* ignore */ }
+}
+
 function friendlyError(status, body) {
   const code = (body && (body.error_code || body.code || body.error)) || '';
   const raw = (body && (body.msg || body.message || body.error_description)) || (typeof body === 'string' ? body : '');
   const codeText = String(code);
+  if (['flow_state_not_found', 'flow_state_expired', 'bad_code_verifier'].includes(codeText)) {
+    return new ApiError('That sign-in link has expired or was already used. Request a new one below.', { status, code: codeText });
+  }
   if (codeText === 'otp_expired' || (status === 403 && /token|otp/i.test(raw))) {
     return new ApiError('That code is wrong or has expired. Check your most recent email, or send a new code.', { status, code: 'otp_invalid' });
   }
@@ -205,9 +243,19 @@ export function createClient({ url, key }) {
       return () => signedOutListeners.delete(fn);
     },
 
-    /** Emails a one-time sign-in code. Creates the account on first use. */
-    async sendCode(email) {
-      return request('/auth/v1/otp', { method: 'POST', body: { email, create_user: true } });
+    /**
+     * Emails a one-time sign-in link (and a code, if the email template includes
+     * one). Creates the account on first use. Uses PKCE: the link only completes
+     * sign-in in this browser, which holds the secret verifier.
+     */
+    async sendCode(email, { remember = false, redirectTo } = {}) {
+      const { verifier, challenge } = await pkcePair();
+      savePending({ verifier, email, remember, created: Date.now() });
+      const query = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
+      return request(`/auth/v1/otp${query}`, {
+        method: 'POST',
+        body: { email, create_user: true, code_challenge: challenge, code_challenge_method: 's256' },
+      });
     },
 
     async verifyCode(email, code, { remember = false } = {}) {
@@ -215,7 +263,35 @@ export function createClient({ url, key }) {
         method: 'POST',
         body: { type: 'email', email, token: code },
       });
+      clearPending();
       setSession(fromTokenResponse(data, { remember, login_at: Date.now() }));
+      return session.user;
+    },
+
+    /** Completes sign-in from an emailed link (?code=... in the URL). */
+    async exchangeLinkCode(authCode) {
+      const pending = loadPending();
+      if (!pending) {
+        throw new ApiError('Open the sign-in link in the same browser where you asked for it, or request a new link here.', { code: 'pkce_missing' });
+      }
+      const data = await request('/auth/v1/token?grant_type=pkce', {
+        method: 'POST',
+        body: { auth_code: authCode, code_verifier: pending.verifier },
+      });
+      clearPending();
+      setSession(fromTokenResponse(data, { remember: pending.remember, login_at: Date.now() }));
+      return session.user;
+    },
+
+    /** Completes sign-in from an older-style link that puts tokens in the URL fragment. */
+    async adoptLinkTokens({ access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, expires_at: expiresAt }) {
+      const user = await request('/auth/v1/user', { token: accessToken });
+      const pending = loadPending();
+      clearPending();
+      setSession(fromTokenResponse(
+        { access_token: accessToken, refresh_token: refreshToken, expires_in: Number(expiresIn), expires_at: Number(expiresAt) || undefined, user },
+        { remember: pending?.remember ?? false, login_at: Date.now() },
+      ));
       return session.user;
     },
 

@@ -80,7 +80,7 @@ function applyTheme() {
 
 // ---------- Startup ----------
 
-function start() {
+async function start() {
   applyTheme();
   if (!config.supabaseUrl || !config.supabasePublishableKey) {
     auth.renderNotConfigured(root);
@@ -92,15 +92,45 @@ function start() {
     teardown();
     showSignIn('Your session ended. Please sign in again.');
   });
+  if (await completeLinkSignIn()) return;
   if (state.client.user) loadVault();
   else showSignIn();
+}
+
+/**
+ * Finishes signing in when the app is opened from an emailed link. The one-time
+ * code (or tokens) are removed from the address bar and history immediately.
+ */
+async function completeLinkSignIn() {
+  const query = new URLSearchParams(location.search);
+  const fragment = new URLSearchParams(location.hash.startsWith('#') && !location.hash.startsWith('#/') ? location.hash.slice(1) : '');
+  const code = query.get('code');
+  const tokens = fragment.get('access_token') ? Object.fromEntries(fragment) : null;
+  const error = query.get('error_description') || fragment.get('error_description') || query.get('error') || fragment.get('error');
+  if (!code && !tokens && !error) return false;
+  history.replaceState(null, '', location.pathname);
+  if (error) {
+    showSignIn(/expired|invalid/i.test(error)
+      ? 'That sign-in link has expired or was already used. Request a new one below.'
+      : `Sign-in didn't complete (${error}). Please try again.`);
+    return true;
+  }
+  auth.renderLoading(root, 'Signing you in…');
+  try {
+    if (code) await state.client.exchangeLinkCode(code);
+    else await state.client.adoptLinkTokens(tokens);
+    loadVault();
+  } catch (err) {
+    showSignIn(err.message);
+  }
+  return true;
 }
 
 function showSignIn(notice) {
   auth.renderSignIn(root, {
     notice,
     dev: config.dev === true,
-    sendCode: (email) => state.client.sendCode(email),
+    sendCode: (email, remember) => state.client.sendCode(email, { remember, redirectTo: `${location.origin}${location.pathname}` }),
     verifyCode: (email, code, remember) => state.client.verifyCode(email, code, { remember }),
     onSignedIn: () => loadVault(),
   });
