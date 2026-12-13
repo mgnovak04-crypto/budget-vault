@@ -1,59 +1,51 @@
-# Setting up Budget Vault (about 10 minutes)
+# Setting up Budget Vault
 
-The app is hosted for free on GitHub Pages. To sign in it needs a free
-[Supabase](https://supabase.com) project, which sends the emailed login codes and
-stores your **encrypted** budget. Supabase never sees your master password or
+The app is hosted for free on GitHub Pages. To sign in it uses a free
+[Supabase](https://supabase.com) project, which emails you a secure sign-in link
+and stores your **encrypted** budget. Supabase never sees your master password or
 any readable financial data.
 
-You only do this once.
+> **Status for this repository:** steps 1-3 are already done (project
+> `ciivionmdtzbgpbdykhz`, North EU / Ireland). Only step 4 is left.
 
 ## 1. Create a Supabase project
 
-1. Go to <https://supabase.com> and sign up (signing in with GitHub is easiest).
-2. Click **New project**.
-   - **Name:** `budget-vault`
-   - **Database password:** click *Generate* and save it in your password manager. The app never needs it.
-   - **Region:** the one closest to you (for Norway: *North EU (Stockholm)*).
-3. Click **Create new project** and wait a minute while it starts.
+1. Sign up at <https://supabase.com> (signing in with GitHub is easiest).
+2. Click **New project** and pick the free plan and the region closest to you.
 
 ## 2. Create the database table
 
-1. In the left menu open **SQL Editor** → **New query**.
-2. Open [`supabase/setup.sql`](../supabase/setup.sql) from this repository, copy everything, and paste it in.
-3. Click **Run**. You should see *Success. No rows returned*.
+1. Open **SQL Editor** → **New query**.
+2. Paste everything from [`supabase/setup.sql`](../supabase/setup.sql) and click **Run**.
+   Supabase warns about "destructive operations": these are only the
+   `drop … if exists` lines that make the script safe to re-run. Confirm.
+   You should see *Success. No rows returned*.
 
 This creates one table where each user can reach only their own encrypted row,
 plus a function that lets you delete your account from inside the app.
 
-## 3. Send 6-digit codes instead of links
+## 3. Point sign-in links at the app
 
-1. Open **Authentication** → **Emails** (sometimes called *Email Templates*).
-2. Open the **Magic link** template and replace the message body with:
+1. **Authentication** → **URL Configuration**:
+   - **Site URL:** `https://mgnovak04-crypto.github.io/budget-vault/`
+   - **Redirect URLs** → **Add URL:** `https://mgnovak04-crypto.github.io/budget-vault/`
+2. **Authentication** → **Sign In / Providers** → **Email**: set **Email OTP expiration**
+   to `900` seconds (links stop working after 15 minutes). Save.
 
-   ```html
-   <h2>Your Budget Vault code</h2>
-   <p>Enter this code to sign in:</p>
-   <p style="font-size: 28px; letter-spacing: 4px;"><strong>{{ .Token }}</strong></p>
-   <p>It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>
-   ```
+Supabase's built-in email sends a **sign-in link**. The app uses the secure PKCE
+method, so a link only works in the browser where it was requested. If you later
+add your own email provider (SMTP) and put `{{ .Token }}` in the email templates,
+the app also accepts the typed code.
 
-3. Do the same for the **Confirm signup** template (it's used the first time you sign in).
-4. Open **Authentication** → **Sign In / Providers** → **Email** and set
-   **Email OTP Expiration** to `600` (10 minutes). Save.
-5. Open **Authentication** → **URL Configuration** and set **Site URL** to
-   `https://mgnovak04-crypto.github.io/budget-vault/`. Save.
+## 4. Connect the app to Supabase (the last step)
 
-## 4. Connect GitHub to Supabase
-
-1. In Supabase open **Project Settings** → **API Keys** (or click **Connect** at the top).
-   Copy two values:
-   - the **Project URL**, like `https://abcdefghijklmnop.supabase.co`
-   - the **Publishable key** (starts with `sb_publishable_`). If you only see legacy
-     keys, use the `anon` `public` key. **Never use the secret / service_role key.**
-2. In this GitHub repository open **Settings** → **Secrets and variables** → **Actions** →
-   the **Variables** tab → **New repository variable**, and add:
-   - `SUPABASE_URL` = your Project URL
-   - `SUPABASE_PUBLISHABLE_KEY` = your publishable key
+1. In Supabase open **Project Settings** → **API Keys** and copy the
+   **Publishable key** (it starts with `sb_publishable_`). **Never use the secret key.**
+2. In GitHub open this repository's **Settings** → **Secrets and variables** →
+   **Actions** → **Variables** tab. Make sure these two exist (add any that are missing
+   with **New repository variable**):
+   - `SUPABASE_URL` = `https://ciivionmdtzbgpbdykhz.supabase.co`
+   - `SUPABASE_PUBLISHABLE_KEY` = the publishable key you copied
 
    Both values are public by design. Your data is protected by end-to-end
    encryption and Row Level Security, not by hiding them.
@@ -63,18 +55,18 @@ plus a function that lets you delete your account from inside the app.
 
 ## 5. Start using it
 
-1. Open the app and enter your email. Type in the 6-digit code that arrives.
+1. Open the app, enter **the same email address as your Supabase account** (see the
+   email limits below), and open the link in the email **in the same browser**.
 2. Choose a **master password**. It encrypts your data on your device, and no one can reset it.
 3. **Save your recovery key** somewhere safe and offline. It's the only way back in if you forget the master password.
 4. Pick your currency on the dashboard (NOK, USD, EUR, GBP, …) and follow the *Get started* steps.
 
 ## Good to know
 
-- **Email limits.** Supabase's built-in email service only delivers to the addresses
-  of your Supabase team members (that's you), and only about 2 emails an hour. That's
-  fine for personal use. To let family or friends sign in, set up a free email
-  provider such as [Resend](https://resend.com) under **Authentication** → **Emails** →
-  **SMTP Settings**.
+- **Email limits.** Supabase's built-in email only delivers to the members of your
+  Supabase organization (you), and only about 2 emails an hour. That's fine for personal
+  use. To let family or friends sign in, add an email provider such as
+  [Resend](https://resend.com) under **Authentication** → **Emails** → **SMTP Settings**.
 - **Make it just yours.** After your own account works, you can turn off
   **Allow new users to sign up** under **Authentication** → **Sign In / Providers**.
 - **Free projects pause** after a week without any activity. If the app says it can't
