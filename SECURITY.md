@@ -1,0 +1,36 @@
+# Security
+
+Budget Vault is designed so that **nobody but you can read your budget**: not
+the hosting provider, not the database, and not whoever runs the deployment.
+
+## How your data is protected
+
+| Layer | What it does |
+|---|---|
+| End-to-end encryption | Your budget is encrypted in your browser with **AES-256-GCM** before it is saved. Every save uses a fresh random 96-bit IV, and every ciphertext is bound to your account id as authenticated data, so it can't be swapped between accounts. |
+| Master password | Never leaves your device. It is stretched with **PBKDF2-HMAC-SHA256 (600,000 iterations, random 128-bit salt)**, then HKDF-SHA256 derives a key-encryption key. |
+| Data key | A random 256-bit key encrypts your data. It is stored only *wrapped* (encrypted) by your master-password key and, separately, by your recovery key, so changing your password never re-encrypts your data. In memory it is a non-extractable Web Crypto key. |
+| Recovery key | 160 random bits, shown once as 32 characters. It can unwrap the data key if you forget your master password. |
+| Sign-in | Passwordless: a one-time 6-digit code sent to your email by Supabase Auth. Opening the vault also needs the master password, so someone with only access to your email can't read your data. |
+| Database | One row per user. Postgres Row Level Security limits every request to the signed-in user's own row; anonymous visitors have no access at all. A trigger enforces version numbers so two devices can't silently overwrite each other. |
+| Browser hardening | Strict Content Security Policy (only this site's own scripts, network access only to your Supabase project, no inline scripts or `eval`), Trusted Types enforced, no third-party JavaScript, no analytics or trackers, no cookies, `no-referrer`, and the app refuses to run inside frames. |
+| Sessions | Kept for the browser tab only, unless you choose "remember this device" (then up to 30 days). The vault auto-locks after inactivity (5-60 minutes) and wipes keys and data from memory. |
+| Exports | CSV exports guard against spreadsheet formula injection. Readable exports are clearly marked as unencrypted. |
+
+## What the server can see
+
+Supabase stores your **email address** (needed to send login codes), standard
+authentication metadata (sign-in times and IP addresses in its logs), the **size**
+of your encrypted vault, and **when** it changes. It cannot see amounts, names,
+categories, debts, or anything else inside the vault.
+
+## Limits worth knowing
+
+- **Forgotten master password + lost recovery key = data cannot be recovered.** That is the trade-off of true end-to-end encryption. Keep encrypted backups (Settings → Backups & exports).
+- Someone who gets into your email can sign in and **delete or overwrite** the encrypted vault, but still can't read it. Protect your email account with two-factor authentication.
+- Web apps trust the code they are served. Protect the GitHub account that hosts this repository with two-factor authentication, since a malicious change to the site's code could capture passwords typed into it.
+- A device with malware or a malicious browser extension can read what's on screen. Use a trusted device.
+
+## Reporting a vulnerability
+
+Please use GitHub's **private vulnerability reporting** (Security tab → *Report a vulnerability*) rather than opening a public issue.

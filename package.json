@@ -1,0 +1,14 @@
+{
+  "name": "budget-vault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end encrypted personal budget app: spending tracker, fixed bills, debt payoff planner and next-year plan.",
+  "type": "module",
+  "scripts": {
+    "test": "node tests/run-node.mjs",
+    "configure": "node scripts/configure.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
