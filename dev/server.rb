@@ -230,6 +230,8 @@ def handle_rest(req, res)
     when %w[GET /vaults]
       row = vaults[user_id]
       visible = row && (filter_user.empty? || filter_user == user_id)
+      columns = q["select"].to_s.split(",").map(&:strip)
+      row = row.slice(*columns) if visible && !columns.empty? && !columns.include?("*")
       json(res, 200, visible ? [row] : [])
     when %w[POST /vaults]
       row = parse_body(req)
@@ -239,21 +241,22 @@ def handle_rest(req, res)
       record = row.select { |k, _| VAULT_FIELDS.include?(k) }
       record['user_id'] = user_id
       record['version'] = 1
-      record['updated_at'] = Time.now.utc.iso8601
+      record['updated_at'] = Time.now.utc.iso8601(6)
       vaults[user_id] = record
       STORE.save!
       json(res, 201, [record])
     when %w[PATCH /vaults]
       row = vaults[user_id]
       expected = q['version'].to_s.sub(/\Aeq\./, '')
-      unless row && filter_user == user_id && row['version'].to_s == expected
+      saved_at = q['updated_at'] && q['updated_at'].sub(/\Aeq\./, '')
+      unless row && filter_user == user_id && row['version'].to_s == expected && (saved_at.nil? || saved_at == row['updated_at'])
         return json(res, 200, [])
       end
       patch = parse_body(req).select { |k, _| VAULT_FIELDS.include?(k) }
       return pg_error(res, 400, 'P0001', 'version must increase by exactly 1') unless patch['version'] == row['version'] + 1
       updated = row.merge(patch)
       return pg_error(res, 400, '23514', 'new row violates a check constraint') unless valid_vault?(updated)
-      updated['updated_at'] = Time.now.utc.iso8601
+      updated['updated_at'] = Time.now.utc.iso8601(6)
       vaults[user_id] = updated
       STORE.save!
       json(res, 200, [updated])
@@ -319,8 +322,14 @@ server = WEBrick::HTTPServer.new(
 )
 server.mount('/auth/v1', ApiServlet, method(:handle_auth))
 server.mount('/rest/v1', ApiServlet, method(:handle_rest))
-server.mount('/tests', WEBrick::HTTPServlet::FileHandler, TESTS_DIR)
-server.mount('/app', WEBrick::HTTPServlet::FileHandler, APP_DIR)
+server.mount_proc('/tests') do |req, res|
+  WEBrick::HTTPServlet::FileHandler.new(server, TESTS_DIR).service(req, res)
+  res['Cache-Control'] = 'no-store' # always run the newest tests
+end
+server.mount_proc('/app') do |req, res| # the app modules the tests import
+  WEBrick::HTTPServlet::FileHandler.new(server, APP_DIR).service(req, res)
+  res['Cache-Control'] = 'no-store'
+end
 server.mount('/', AppServlet)
 trap('INT') { server.shutdown }
 trap('TERM') { server.shutdown }
