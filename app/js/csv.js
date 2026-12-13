@@ -225,12 +225,15 @@ export function buildImport(rows, mapping, data) {
     if (existing.has(`${date}|${amount}|${type}|${key}`)) {
       include = false;
       reason = 'Already in your transactions';
-    } else if (/transfer|xfer|zelle to|payment thank you|autopay payment|online payment|credit card payment|card payment/.test(lower)) {
+    } else if (/transfer|xfer|zelle to|payment thank you|autopay payment|online payment|credit card payment|card payment|overf[øo]r|överför|egne kontoer/.test(lower)) {
+      // "Overføring" / "overført" (Norwegian and Danish) and "överföring" (Swedish) mean transfer.
       include = false;
       reason = 'Looks like a transfer or card payment';
     } else if (type === 'income') {
       include = false;
-      reason = 'Income: your regular pay is already counted under Bills & income';
+      reason = data.incomes.length
+        ? 'Income: your regular pay is already counted under Bills & income'
+        : 'Income: add your regular pay under Bills & income, or tick this to count it as one-off income';
     } else {
       const nameMatch = (name) => name && key && (key.includes(name) || name.includes(key));
       // Exact-amount matches only count for larger bills (rent, insurance), where

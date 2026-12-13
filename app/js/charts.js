@@ -8,15 +8,41 @@ import { h, s } from './dom.js';
 // ---------- Shared tooltip ----------
 
 let tip;
+let dismissWired = false;
 function tooltipEl() {
   if (!tip || !tip.isConnected) {
     tip = h('div', { class: 'chart-tooltip', role: 'tooltip', hidden: true });
     document.body.append(tip);
   }
+  if (!dismissWired) {
+    // On a touch screen a tapped tooltip stays up (there is no hover to end), so
+    // tapping anywhere else or scrolling puts it away.
+    dismissWired = true;
+    document.addEventListener('pointerdown', (e) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.chart .hit')) hideTip();
+    }, true);
+    window.addEventListener('scroll', () => hideTip(), { capture: true, passive: true });
+  }
   return tip;
 }
 
+/** Mouse: show while hovering. Touch: show on tap, and keep it until the next tap. */
+function onPoint(target, show, hide) {
+  target.addEventListener('pointermove', show);
+  target.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') show(e); });
+  target.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hide(); });
+}
+
+// Undoes extra marks drawn with the current tooltip (a line chart's crosshair).
+let afterHide = null;
+function runAfterHide() {
+  const fn = afterHide;
+  afterHide = null;
+  fn?.();
+}
+
 export function showTip(x, y, title, rows) {
+  runAfterHide();
   const el = tooltipEl();
   el.replaceChildren(
     h('div', { class: 'tt-title' }, title),
@@ -37,6 +63,7 @@ export function showTip(x, y, title, rows) {
 
 export function hideTip() {
   if (tip) tip.hidden = true;
+  runAfterHide();
 }
 
 // ---------- Helpers ----------
@@ -120,8 +147,7 @@ export function columnChart({ points, height = 220, compact, format, reference, 
         showTip(e?.clientX ?? r.left + r.width / 2, e?.clientY ?? r.top + 24, p.title || p.label,
           p.tooltip || [{ name: 'Total', value: format(p.value) }]);
       };
-      hit.addEventListener('pointermove', show);
-      hit.addEventListener('pointerleave', hideTip);
+      onPoint(hit, show, hideTip);
       hit.addEventListener('focus', () => show());
       hit.addEventListener('blur', hideTip);
       svg.append(hit);
@@ -183,25 +209,21 @@ export function lineChart({ series, height = 250, compact, format, xLabel, label
     const showAt = (i, clientX, clientY) => {
       current = Math.max(0, Math.min(n, i));
       const cx = x(current);
-      cross.setAttribute('x1', cx);
-      cross.setAttribute('x2', cx);
-      cross.setAttribute('visibility', 'visible');
       const r = overlay.getBoundingClientRect();
       const scale = r.width / plotWidth || 1;
       showTip(clientX ?? r.left + (cx - m.left) * scale, clientY ?? r.top + 20, xLabel(current, true),
         series.map((sr) => ({ name: sr.name, value: format(valueAt(sr, current)), cls: sr.cls.replace('l', 's') })));
+      cross.setAttribute('x1', cx);
+      cross.setAttribute('x2', cx);
+      cross.setAttribute('visibility', 'visible');
+      afterHide = () => cross.setAttribute('visibility', 'hidden');
     };
-    overlay.addEventListener('pointermove', (e) => {
+    onPoint(overlay, (e) => {
       const r = overlay.getBoundingClientRect();
       const ratio = (e.clientX - r.left) / r.width;
       showAt(Math.round(ratio * n), e.clientX, e.clientY);
-    });
-    const hide = () => {
-      cross.setAttribute('visibility', 'hidden');
-      hideTip();
-    };
-    overlay.addEventListener('pointerleave', hide);
-    overlay.addEventListener('blur', hide);
+    }, hideTip);
+    overlay.addEventListener('blur', hideTip);
     overlay.addEventListener('focus', () => showAt(current));
     overlay.addEventListener('keydown', (e) => {
       const delta = { ArrowLeft: -1, ArrowRight: 1, PageDown: -12, PageUp: 12 }[e.key];

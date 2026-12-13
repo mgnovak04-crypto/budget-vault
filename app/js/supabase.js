@@ -129,6 +129,27 @@ function friendlyError(status, body) {
   return new ApiError(raw || `Request failed (${status}).`, { status, code: codeText });
 }
 
+/**
+ * Reads what someone pasted into the sign-in code box:
+ *   { kind: 'otp', value }   - the 6-10 digit code from the email
+ *   { kind: 'link', value }  - the one-time code an emailed link leads to, shown on
+ *                              the "finish signing in" screen (or a URL with ?code=)
+ *   { kind: 'email-link' }   - the link from the email itself, which must be opened
+ *   null                     - anything else
+ * The link code is useless without the PKCE verifier kept by the browser or app that
+ * asked for the email, so it can be shown and pasted across apps on one phone.
+ */
+export function parseSignInInput(text) {
+  const value = String(text ?? '').trim();
+  const digits = value.replace(/\s/g, '');
+  if (/^\d{6,10}$/.test(digits)) return { kind: 'otp', value: digits };
+  if (/\/auth\/v1\/verify\b|[?&]token=/.test(value)) return { kind: 'email-link' };
+  const fromUrl = /[?&]code=([A-Za-z0-9_-]{16,256})(?:[&#\s]|$)/.exec(value);
+  if (fromUrl) return { kind: 'link', value: fromUrl[1] };
+  if (/^[A-Za-z0-9_-]{16,256}$/.test(value)) return { kind: 'link', value };
+  return null;
+}
+
 export function createClient({ url, key }) {
   const base = String(url).replace(/\/+$/, '');
   let session = loadStoredSession();

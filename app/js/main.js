@@ -2,7 +2,7 @@
 
 import config from '../config.js';
 import { h, fill, icon, modal, toast } from './dom.js';
-import { createClient } from './supabase.js';
+import { createClient, parseSignInInput } from './supabase.js';
 import { createVaultKeys, decryptData, encryptData, rewrapWithNewPassword, unlockWithPassword } from './crypto.js';
 import { createEmptyData, normalizeData } from './store.js';
 import { detectCurrency, monthLabel, setMoneyFormat, today } from './format.js';
@@ -49,6 +49,9 @@ const ROUTES = [
   { section: 'Account' },
   { id: 'settings', title: 'Settings', icon: 'sliders', view: settingsView },
 ];
+
+// On phones these sit in a tab bar at the bottom; "More" opens the full menu.
+const TABS = ['dashboard', 'transactions', 'budgets', 'debts'];
 
 const state = {
   client: null,
@@ -121,7 +124,15 @@ async function completeLinkSignIn() {
     else await state.client.adoptLinkTokens(tokens);
     loadVault();
   } catch (err) {
-    showSignIn(err.message);
+    // Opened in a browser that didn't ask for this link (on iPhone, links from the
+    // Home Screen app open in Safari): show the code so it can be pasted back there.
+    // Only something shaped like a real code is shown, so a crafted link can't put
+    // its own text on this page.
+    if (err.code === 'pkce_missing' && parseSignInInput(code)?.kind === 'link') {
+      auth.renderLinkHandoff(root, { code, onSignInHere: () => showSignIn() });
+    } else {
+      showSignIn(err.message);
+    }
   }
   return true;
 }
@@ -132,6 +143,7 @@ function showSignIn(notice) {
     dev: config.dev === true,
     sendCode: (email, remember) => state.client.sendCode(email, { remember, redirectTo: `${location.origin}${location.pathname}` }),
     verifyCode: (email, code, remember) => state.client.verifyCode(email, code, { remember }),
+    exchangeLinkCode: (code) => state.client.exchangeLinkCode(code),
     onSignedIn: () => loadVault(),
   });
 }
@@ -247,38 +259,50 @@ function currentRouteId() {
 }
 
 function buildShell() {
+  const closeNav = (restoreFocus = false) => {
+    if (!shell.classList.contains('nav-open')) return;
+    shell.classList.remove('nav-open');
+    more.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) more.focus();
+  };
+  const openNav = () => {
+    shell.classList.add('nav-open');
+    more.setAttribute('aria-expanded', 'true');
+    (shell.querySelector('.nav a[aria-current="page"]') || shell.querySelector('.nav a'))?.focus();
+  };
   const links = ROUTES.map((r) => (r.section
     ? h('div', { class: 'nav-section' }, r.section)
-    : h('a', { href: `#/${r.id}`, dataset: { route: r.id }, onclick: () => shell.classList.remove('nav-open') }, icon(r.icon), r.title)));
+    : h('a', { href: `#/${r.id}`, dataset: { route: r.id }, onclick: () => closeNav() }, icon(r.icon), r.title)));
+  const tabLinks = TABS.map((id) => {
+    const r = ROUTES.find((route) => route.id === id);
+    return h('a', { href: `#/${id}`, dataset: { route: id } }, icon(r.icon), h('span', r.title));
+  });
+  const more = h('button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'main-menu', onclick: openNav },
+    icon('menu'), h('span', 'More'));
   const title = h('h1');
   const monthSwitch = h('div', { class: 'month-switch' });
   const status = h('span', { class: 'save-status', role: 'status', 'aria-live': 'polite' }, h('span', { class: 'dot' }), 'Saved');
   const page = h('main', { class: 'page', id: 'page', tabindex: '-1' });
-  const shell = h('div', { class: 'shell' },
-    h('aside', { class: 'sidebar', 'aria-label': 'Navigation' },
-      h('a', { class: 'brand', href: '#/dashboard' }, h('img', { src: 'icon.svg', alt: '' }), 'Budget Vault'),
+  const shell = h('div', { class: 'shell', onkeydown: (e) => { if (e.key === 'Escape') closeNav(true); } },
+    h('aside', { class: 'sidebar', id: 'main-menu', 'aria-label': 'Navigation' },
+      h('a', { class: 'brand', href: '#/dashboard', onclick: () => closeNav() }, h('img', { src: 'icon.svg', alt: '' }), 'Budget Vault'),
       h('nav', { class: 'nav', 'aria-label': 'Main' }, links),
       h('div', { class: 'sidebar-foot' },
         h('div', { class: 'sidebar-user' }, state.client.user.email),
         status,
         h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => lock() }, icon('lock'), 'Lock now'),
         h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => signOut() }, icon('logout'), 'Sign out'))),
-    h('div', { class: 'scrim', onclick: () => shell.classList.remove('nav-open') }),
+    h('div', { class: 'scrim', onclick: () => closeNav(true) }),
     h('div', { class: 'main' },
       h('header', { class: 'topbar' },
-        h('button', {
-          type: 'button',
-          class: 'icon-btn menu-btn',
-          'aria-label': 'Open menu',
-          onclick: () => shell.classList.add('nav-open'),
-        }, icon('menu')),
         title,
         h('div', { class: 'spacer' }),
         monthSwitch),
-      config.dev ? h('div', { class: 'callout warning', style: { margin: '16px 28px 0' } },
+      config.dev ? h('div', { class: 'callout warning dev-callout' },
         icon('info'), h('div', h('strong', 'Local demo mode'), 'Data is stored by the local test server on this computer, and sign-in codes are shown on screen instead of emailed.')) : null,
-      page));
-  state.els = { shell, title, monthSwitch, status, page, links };
+      page),
+    h('nav', { class: 'tabbar', 'aria-label': 'Shortcuts' }, tabLinks, more));
+  state.els = { shell, title, monthSwitch, status, page, links: [...links, ...tabLinks], more };
   root.replaceChildren(shell);
 }
 
@@ -317,6 +341,7 @@ function render({ keepScroll = false } = {}) {
       else link.removeAttribute('aria-current');
     }
   }
+  state.els.more.classList.toggle('active', !TABS.includes(id));
   renderMonthSwitch(Boolean(routeDef.month));
   let content;
   try {
