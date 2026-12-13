@@ -1,0 +1,8 @@
+# Keeps the GitHub Actions used for testing and deploying up to date.
+# (The app itself has no third-party dependencies.)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
