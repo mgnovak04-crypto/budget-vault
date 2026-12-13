@@ -9,6 +9,15 @@ function clearOnInput(form, error) {
   return form;
 }
 import { passwordStrength } from '../crypto.js';
+import { parseSignInInput } from '../supabase.js';
+
+/**
+ * True when Budget Vault was opened from the Home Screen as an app. Links in
+ * emails then open in the web browser instead, which keeps its own storage.
+ */
+function isStandaloneApp() {
+  return Boolean(globalThis.matchMedia?.('(display-mode: standalone)').matches || globalThis.navigator?.standalone === true);
+}
 
 function layout(title, lead, body, { wide = false } = {}) {
   return h('div', { class: 'auth' },
@@ -49,10 +58,11 @@ export function renderNotConfigured(root) {
 
 // ---------- Sign in (emailed link or one-time code) ----------
 
-export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode, onSignedIn }) {
+export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode, exchangeLinkCode, onSignedIn }) {
   let email = '';
   let remember = false;
   let devCode = '';
+  const standalone = isStandaloneApp();
 
   function emailStep(info) {
     const emailInput = input({ type: 'email', name: 'email', required: true, autocomplete: 'email', maxlength: 254, placeholder: 'you@example.com', value: email });
@@ -79,11 +89,26 @@ export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode,
 
   function checkEmailStep() {
     const codeInput = input({
-      class: 'input code-input', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code',
-      maxlength: 10, placeholder: '••••••', 'aria-label': 'Sign-in code',
+      class: 'input code-input', name: 'code', autocomplete: 'one-time-code',
+      inputmode: standalone ? 'text' : 'numeric', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
+      maxlength: 2048, placeholder: standalone ? 'Paste the code here' : '••••••', 'aria-label': 'Sign-in code',
     });
+    // The emailed code is a few digits, shown big and spaced out; a code from a link
+    // is long, so it (and the "Paste the code here" hint) is shown at normal size.
+    const sizeToContent = () => {
+      const value = codeInput.value.replace(/\s/g, '');
+      codeInput.classList.toggle('long', value ? !/^\d{1,10}$/.test(value) : standalone);
+    };
+    codeInput.addEventListener('input', sizeToContent);
+    sizeToContent();
     const error = errorText();
-    const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Continue with code');
+    const submit = standalone
+      ? h('button', { type: 'submit', class: 'btn btn-primary', style: { flex: '1' } }, 'Continue')
+      : h('button', { type: 'submit', class: 'btn btn-block' }, 'Continue with code');
+    // In the Home Screen app the code arrives by copy and paste from the browser.
+    const paste = standalone && navigator.clipboard?.readText
+      ? h('button', { type: 'button', class: 'btn' }, icon('copy'), 'Paste')
+      : null;
     const resend = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true }, 'Send again');
     let seconds = 60;
     const tick = () => {
@@ -113,22 +138,48 @@ export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode,
     }));
     const form = h('form', { class: 'stack', novalidate: true },
       devNotice,
-      h('div', { class: 'callout' }, icon('info'), h('div', {},
-        h('strong', 'Open the link in the email'),
-        'Open it in this browser to finish signing in. You can close this tab afterwards. The link works once and expires soon. Check your spam folder if it doesn\'t arrive.')),
-      field('Got a code instead?', codeInput),
+      standalone
+        ? h('div', { class: 'callout' }, icon('info'), h('div', {},
+          h('strong', 'Open the link in the email'),
+          'It opens in your web browser, which then shows a one-time code. Copy it, come back to Budget Vault and paste it below. The link works once and expires soon. Check your spam folder if the email doesn\'t arrive.'))
+        : h('div', { class: 'callout' }, icon('info'), h('div', {},
+          h('strong', 'Open the link in the email'),
+          'Open it in this browser to finish signing in. You can close this tab afterwards. The link works once and expires soon. Check your spam folder if it doesn\'t arrive.')),
+      standalone
+        ? field('Sign-in code', codeInput)
+        : field('Got a code instead?', codeInput, 'The code from the email, or the one shown when the link opens in another app or on another device.'),
       error,
-      submit,
+      standalone ? h('div', { class: 'row' }, paste, submit) : submit,
       h('div', { class: 'row between' },
         h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => emailStep() }, 'Use a different email'),
         resend));
     clearOnInput(form, error);
+    paste?.addEventListener('click', async () => {
+      try {
+        codeInput.value = (await navigator.clipboard.readText()).trim();
+      } catch {
+        error.textContent = 'Couldn\'t read what you copied. Press and hold the code box, then choose Paste.';
+        return;
+      }
+      sizeToContent();
+      error.textContent = '';
+      if (parseSignInInput(codeInput.value)) form.requestSubmit();
+      else error.textContent = 'That doesn\'t look like a sign-in code. Copy the code shown after you open the link, then try again.';
+    });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       busy(submit, error, async () => {
-        const code = codeInput.value.replace(/\s/g, '');
-        if (!/^\d{6,10}$/.test(code)) throw new Error('Enter the code from the email (numbers only), or open the link in the email.');
-        await verifyCode(email, code, remember);
+        const entry = parseSignInInput(codeInput.value);
+        if (entry?.kind === 'email-link') {
+          throw new Error('That\'s the link from the email. Open it instead - if it opens somewhere else, it shows a code to paste here.');
+        }
+        if (entry?.kind === 'link') await exchangeLinkCode(entry.value);
+        else if (entry?.kind === 'otp') await verifyCode(email, entry.value, remember);
+        else {
+          throw new Error(standalone
+            ? 'Paste the code shown after you open the link in the email.'
+            : 'Enter the code from the email, or open the link in the email.');
+        }
         onSignedIn();
       }, 'Verifying…')();
     });
@@ -136,6 +187,37 @@ export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode,
   }
 
   emailStep(message);
+}
+
+/**
+ * Shown when an emailed link opens somewhere that didn't ask for it - typically
+ * Safari, when sign-in started in the Home Screen app (each keeps its own storage),
+ * or another device. The one-time code only works together with the secret kept
+ * where sign-in started, so it is safe to carry it back there by copy and paste.
+ */
+export function renderLinkHandoff(root, { code, onSignInHere }) {
+  const copy = h('button', { type: 'button', class: 'btn btn-primary btn-block' }, icon('copy'), 'Copy code');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      copy.replaceChildren(icon('check'), 'Copied');
+      toast('Copied. Now go back to Budget Vault and paste it.');
+    } catch {
+      toast('Copying didn\'t work. Press and hold the code to copy it instead.', 'error');
+    }
+  });
+  const groups = code.includes('-') ? code.split('-').map((g, i, all) => (i < all.length - 1 ? `${g}-` : g)) : code.match(/.{1,8}/g);
+  root.replaceChildren(layout('Finish signing in',
+    'This sign-in link opened somewhere other than where you asked for it - for example in Safari, after you started in Budget Vault on your Home Screen.',
+    h('div', { class: 'stack' },
+      h('ol', { class: 'step-list' },
+        h('li', 'Copy this one-time code.'),
+        h('li', 'Go back to Budget Vault where you asked for the email.'),
+        h('li', 'Paste the code there and continue.')),
+      h('div', { class: 'recovery-key', 'aria-label': 'One-time sign-in code' }, groups.map((g) => h('span', g))),
+      copy,
+      notice('Only paste this code into Budget Vault on your own device, and never share it with anyone. It works once, for a few minutes.', 'warning'),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: onSignInHere }, 'Sign in on this browser instead'))));
 }
 
 // ---------- Master password ----------

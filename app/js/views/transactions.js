@@ -279,12 +279,13 @@ async function importDialog(ctx) {
           el.addEventListener('change', () => { p.categoryId = el.value; });
           return el;
         })();
+      // The c-* classes let a phone lay each row out as a card (see .table.review).
       tr.append(
-        h('td', {}, box),
-        h('td', { class: 'nowrap small' }, p.date),
-        h('td', {}, h('div', p.note || '—'), p.reason ? h('div', { class: 'tiny muted' }, p.reason) : null),
-        h('td', { class: ['r', p.type === 'income' ? 'pos' : ''] }, p.type === 'income' ? `+${money(p.amount)}` : money(p.amount)),
-        h('td', {}, categoryCell));
+        h('td', { class: 'c-box' }, box),
+        h('td', { class: 'c-date nowrap small' }, dateLabel(p.date, { year: true })),
+        h('td', { class: 'c-desc' }, h('div', p.note || '—'), p.reason ? h('div', { class: 'tiny muted' }, p.reason) : null),
+        h('td', { class: ['c-amt', 'r', p.type === 'income' ? 'pos' : ''] }, p.type === 'income' ? `+${money(p.amount)}` : money(p.amount)),
+        h('td', { class: 'c-cat' }, categoryCell));
       return tr;
     });
     refresh();
@@ -301,8 +302,8 @@ async function importDialog(ctx) {
     fill(body,
       h('p', {}, 'Selected: ', count, '. Uncheck anything you don\'t want, and fix categories as needed - future imports learn from your choices.'),
       invalid ? h('div', { class: 'callout warning' }, icon('alert'), h('div', `${plural(invalid, 'row')} couldn't be read and will be skipped. If that's most of the file, go back and check the column choices.`)) : null,
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, h('th', ''), h('th', 'Date'), h('th', 'Description'), h('th', { class: 'r' }, 'Amount'), h('th', 'Category'))),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table review' },
+        h('thead', {}, h('tr', {}, h('th', h('span', { class: 'sr-only' }, 'Import')), h('th', 'Date'), h('th', 'Description'), h('th', { class: 'r' }, 'Amount'), h('th', 'Category'))),
         h('tbody', {}, tableRows))),
       h('div', { class: 'modal-actions' },
         h('button', { type: 'button', class: 'btn left', onclick: mappingStep }, 'Back'),
