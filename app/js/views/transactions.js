@@ -3,7 +3,7 @@ import {
   confirmDialog, downloadFile, pickFile,
 } from '../dom.js';
 import { money, parseMoney, centsToInput, dateLabel, monthLabel, plural } from '../format.js';
-import { categoryName, categoryOptions, uid } from '../store.js';
+import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import { monthOf } from '../finance.js';
 import { decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, buildImport, toCSV } from '../csv.js';
 import { card, empty } from './common.js';
@@ -19,6 +19,7 @@ function defaultDate(ctx) {
 export function transactionDialog(ctx, existing) {
   const { data } = ctx;
   const tx = existing || { type: 'expense', amount: null, date: defaultDate(ctx), categoryId: 'other', note: '' };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   let type = tx.type;
   const amount = moneyInput({ name: 'amount', required: true, value: tx.amount != null ? centsToInput(Math.abs(tx.amount)) : '' });
   const date = input({ type: 'date', name: 'date', required: true, value: tx.date });
@@ -78,7 +79,7 @@ export function transactionDialog(ctx, existing) {
     };
     ctx.update((d) => {
       const index = d.transactions.findIndex((t) => t.id === record.id);
-      if (index >= 0) d.transactions[index] = record;
+      if (index >= 0) d.transactions[index] = applyEdits(d.transactions[index], before, record);
       else d.transactions.push(record);
     });
     dlg.close();

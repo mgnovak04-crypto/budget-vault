@@ -1,13 +1,14 @@
 import { h, icon, modal, field, input, moneyInput, select, errorText, toast, confirmDialog } from '../dom.js';
 import { money, parseMoney, centsToInput, dateLabel, percent } from '../format.js';
 import { debtStats, monthlyInterest, paymentsIn, monthOf } from '../finance.js';
-import { DEBT_KINDS, uid } from '../store.js';
+import { DEBT_KINDS, uid, applyEdits } from '../store.js';
 import { card, stat, empty, addButton, meter, DAY_OPTIONS, ordinal, callout } from './common.js';
 
 const KIND_OPTIONS = Object.entries(DEBT_KINDS);
 
 export function debtDialog(ctx, existing) {
   const item = existing || { name: '', kind: 'credit_card', balance: null, apr: '', minPayment: null, dueDay: 1 };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ name: 'name', required: true, maxlength: 60, placeholder: 'e.g. Visa card, Car loan', value: item.name });
   const kind = select(KIND_OPTIONS, item.kind);
   const balance = moneyInput({ name: 'balance', required: true, value: item.balance != null ? centsToInput(item.balance) : '' });
@@ -76,7 +77,7 @@ export function debtDialog(ctx, existing) {
     };
     ctx.update((d) => {
       const i = d.debts.findIndex((x) => x.id === record.id);
-      if (i >= 0) d.debts[i] = record; else d.debts.push(record);
+      if (i >= 0) d.debts[i] = applyEdits(d.debts[i], before, record); else d.debts.push(record);
     });
     dlg.close();
     toast(existing ? 'Debt saved.' : 'Debt added.');

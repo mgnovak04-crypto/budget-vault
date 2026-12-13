@@ -1,11 +1,12 @@
 import { h, icon, modal, field, input, moneyInput, select, segmented, errorText, toast, confirmDialog } from '../dom.js';
 import { money, parseMoney, centsToInput, monthLabel, plural } from '../format.js';
 import { essentialMonthly, goalProgress, goalSaved, monthOf, addMonths } from '../finance.js';
-import { uid } from '../store.js';
+import { uid, applyEdits } from '../store.js';
 import { card, stat, empty, addButton, meter, callout } from './common.js';
 
 export function goalDialog(ctx, existing, preset = {}) {
   const item = existing || { name: '', kind: 'savings', target: null, targetDate: '', monthly: null, ...preset };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ required: true, maxlength: 60, placeholder: 'e.g. Vacation, New laptop', value: item.name });
   const kind = select([['savings', 'Savings goal'], ['emergency', 'Emergency fund']], item.kind);
   const target = moneyInput({ required: true, value: item.target != null ? centsToInput(item.target) : '' });
@@ -68,7 +69,7 @@ export function goalDialog(ctx, existing, preset = {}) {
     };
     ctx.update((d) => {
       const i = d.goals.findIndex((g) => g.id === record.id);
-      if (i >= 0) d.goals[i] = record; else d.goals.push(record);
+      if (i >= 0) d.goals[i] = applyEdits(d.goals[i], before, record); else d.goals.push(record);
     });
     dlg.close();
     toast(existing ? 'Goal saved.' : 'Goal created.');

@@ -29,9 +29,10 @@ async function challengeOf(verifier) {
 async function withFakeAuth(answers, fn) {
   const names = ['fetch', 'localStorage', 'sessionStorage'];
   const saved = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
-  const server = { challenges: [], link: null, tokenCalls: 0 };
+  const server = { challenges: [], link: null, tokenCalls: 0, requests: [], vaults: [] };
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   async function fakeFetch(url, init) {
+    server.requests.push(url);
     const { pathname, searchParams } = new URL(url);
     const body = init.body ? JSON.parse(init.body) : {};
     if (pathname === '/auth/v1/otp') {
@@ -48,6 +49,8 @@ async function withFakeAuth(answers, fn) {
       }
       return reply(200, { access_token: 'access', refresh_token: 'refresh', expires_in: 3600, user: { id: USER_ID, email: 'me@example.com' } });
     }
+    if (pathname === '/rest/v1/vaults' && (init.method || 'GET') === 'GET') return reply(200, server.vaults);
+    if (pathname === '/rest/v1/vaults' && init.method === 'PATCH') return reply(200, server.patched || []);
     return reply(404, { msg: `unexpected request ${pathname}` });
   }
   const install = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -133,4 +136,33 @@ test('a code pasted into the Home Screen app signs in with the secret kept there
   assert.equal(user.id, USER_ID);
   assert.equal(server.tokenCalls, 1);
   assert.equal(globalThis.localStorage.getItem(PENDING_KEY), null, 'the used secret is cleared');
+}));
+
+test('checking for changes asks only for the version and time of the last save', () => withFakeAuth(['sent'], async (server, client) => {
+  assert.equal(client.remember, false);
+  await client.sendCode('me@example.com', { remember: true });
+  server.link = server.challenges[0];
+  await client.exchangeLinkCode('auth-code-from-the-link');
+  assert.equal(client.remember, true);
+  server.vaults = [{ version: 7, updated_at: '2026-12-13T10:00:00+00:00' }];
+  assert.deepEqual(await client.vaults.peek(), { version: 7, updated_at: '2026-12-13T10:00:00+00:00' });
+  const asked = new URL(server.requests.at(-1));
+  assert.equal(asked.searchParams.get('select'), 'version,updated_at');
+  assert.equal(asked.searchParams.get('user_id'), `eq.${USER_ID}`);
+  server.vaults = [];
+  assert.equal(await client.vaults.peek(), null);
+}));
+
+test('a save only replaces the exact copy it was based on', () => withFakeAuth(['sent'], async (server, client) => {
+  await client.sendCode('me@example.com', { remember: false });
+  server.link = server.challenges[0];
+  await client.exchangeLinkCode('auth-code-from-the-link');
+  server.patched = [{ version: 4, updated_at: '2026-12-13T10:00:01.5+00:00' }];
+  const saved = await client.vaults.update({ version: 3, updated_at: '2026-12-13T10:00:00.123456+00:00' }, { ciphertext: 'c' });
+  assert.equal(saved.version, 4);
+  const asked = new URL(server.requests.at(-1));
+  assert.equal(asked.searchParams.get('version'), 'eq.3');
+  assert.equal(asked.searchParams.get('updated_at'), 'eq.2026-12-13T10:00:00.123456+00:00');
+  server.patched = [];
+  await assert.rejects(() => client.vaults.update({ version: 4, updated_at: 'x' }, { ciphertext: 'c' }), ApiError);
 }));

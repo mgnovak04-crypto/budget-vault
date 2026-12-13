@@ -4,7 +4,7 @@
 import { h, icon, modal, field, input, moneyInput, select, segmented, errorText, toast } from '../dom.js';
 import { money, parseMoney, centsToInput, monthLabel, monthName, dateLabel, plural } from '../format.js';
 import { upcomingEvents, monthlySetAside, seasonalSpikes, easterSunday, eventMonth, monthOf, addMonths } from '../finance.js';
-import { categoryName, categoryOptions, uid } from '../store.js';
+import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import { card, stat, empty, addButton, MONTH_OPTIONS } from './common.js';
 import { goalDialog } from './goals.js';
 
@@ -19,6 +19,7 @@ function whenText(event) {
 export function eventDialog(ctx, existing, preset = {}) {
   const currentYear = Number(ctx.today.slice(0, 4));
   const item = existing || { type: 'expense', name: '', month: 7, anchor: null, year: null, amount: null, categoryId: 'travel', ...preset };
+  const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   let type = item.type;
   const name = input({ required: true, maxlength: 60, placeholder: 'e.g. Summer in Spain, Christmas, Holiday pay', value: item.name });
   const month = select([...MONTHS, ['easter', 'Easter (moves each year)']], item.anchor === 'easter' ? 'easter' : String(item.month));
@@ -73,7 +74,7 @@ export function eventDialog(ctx, existing, preset = {}) {
     };
     ctx.update((d) => {
       const i = d.events.findIndex((x) => x.id === record.id);
-      if (i >= 0) d.events[i] = record; else d.events.push(record);
+      if (i >= 0) d.events[i] = applyEdits(d.events[i], before, record); else d.events.push(record);
     });
     dlg.close();
     toast(existing ? 'Saved.' : `${record.name} added to your plan.`);

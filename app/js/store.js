@@ -4,6 +4,7 @@
 
 import { FREQUENCIES, FORECAST_METHODS } from './finance.js';
 import { CURRENCY_CODES, NUMBER_STYLES } from './format.js';
+import { sameData } from './merge.js';
 
 export const SCHEMA_VERSION = 1;
 export const AUTO_LOCK_CHOICES = [5, 15, 30, 60];
@@ -337,4 +338,20 @@ export function slugify(name, existing) {
   let n = 2;
   while (existing.has(slug) || slug === 'income') slug = `${base}-${n++}`;
   return slug;
+}
+
+/**
+ * Saves an edit dialog's record on top of the record as it is now. `before` is the
+ * record when the dialog opened and `after` what the dialog saves: only the fields the
+ * user changed are written, so anything merged in from another device meanwhile (a
+ * payment, a ticked-off bill) is kept. With no `live` record - a new one, or one deleted
+ * on the other device meanwhile - `after` is used whole.
+ */
+export function applyEdits(live, before, after) {
+  if (!live) return after;
+  const result = { ...live };
+  for (const [key, value] of Object.entries(after)) {
+    if (!before || !sameData(value, before[key])) result[key] = value;
+  }
+  return result;
 }
