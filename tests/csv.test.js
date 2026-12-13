@@ -48,6 +48,7 @@ test('Norwegian bank exports: columns, dotted dates, amounts and merchants', () 
     '03.12.2026;Lønn;03.12.2026;;32 500,00',
     '05.12.2026;VY APP;05.12.2026;1 249,00;',
     '06.12.2026;NAVY FEDERAL;06.12.2026;10,00;',
+    '07.12.2026;Overføring til sparekonto;07.12.2026;2 000,00;',
   ].join('\n');
   assert.equal(detectDelimiter(text), ';');
   const rows = parseCSV(text);
@@ -63,9 +64,18 @@ test('Norwegian bank exports: columns, dotted dates, amounts and merchants', () 
   assert.equal(proposal[1].type, 'income');
   assert.equal(proposal[1].amount, 32_500_00);
   assert.equal(proposal[1].include, false);
+  assert.ok(/add your regular pay/.test(proposal[1].reason), 'no regular income set up yet, so say how to count it');
   assert.equal(proposal[2].categoryId, 'transportation');
   assert.equal(proposal[2].amount, 1_249_00);
   assert.equal(proposal[3].categoryId, 'other', '"NAVY" must not match the "Vy" railway keyword');
+  assert.equal(proposal[4].include, false, 'a transfer to savings is not spending');
+  assert.equal(proposal[4].reason, 'Looks like a transfer or card payment');
+
+  const withSalary = createEmptyData();
+  withSalary.incomes.push({ id: 'pay', name: 'Salary', amount: 32_500_00, frequency: 'monthly' });
+  const again = buildImport(rows, { hasHeader: true, ...cols, dateFormat: 'DMY', signMode: 'negative-is-spending' }, withSalary);
+  assert.equal(again[1].include, false);
+  assert.ok(/already counted under Bills & income/.test(again[1].reason));
 });
 
 test('statements saved as Latin-1, UTF-8 or UTF-16 keep æ, ø and å', () => {

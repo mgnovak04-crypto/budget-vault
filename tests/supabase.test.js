@@ -1,5 +1,5 @@
 import { test, assert } from './harness.js';
-import { createClient, ApiError } from '../app/js/supabase.js';
+import { createClient, ApiError, parseSignInInput } from '../app/js/supabase.js';
 
 const USER_ID = '7f1c9c1e-2b44-4a8e-9a55-0c1d2e3f4a5b';
 const PENDING_KEY = 'bv.pending-sign-in';
@@ -104,4 +104,33 @@ test('a link opened in another browser explains what to do', () => withFakeAuth(
   }
   assert.equal(error?.code, 'pkce_missing');
   assert.equal(server.tokenCalls, 0);
+}));
+
+test('the sign-in code box tells an emailed code, a code from a link and the email link apart', () => {
+  assert.deepEqual(parseSignInInput(' 1234 5678 '), { kind: 'otp', value: '12345678' });
+  assert.deepEqual(parseSignInInput('123456'), { kind: 'otp', value: '123456' });
+  const code = '3f1c9c1e-2b44-4a8e-9a55-0c1d2e3f4a5b';
+  assert.deepEqual(parseSignInInput(code), { kind: 'link', value: code });
+  assert.deepEqual(parseSignInInput(` ${code}\n`), { kind: 'link', value: code }, 'copied with stray whitespace');
+  assert.deepEqual(parseSignInInput(`https://example.github.io/budget-vault/?code=${code}`), { kind: 'link', value: code }, 'the whole address');
+  assert.deepEqual(
+    parseSignInInput('https://abc.supabase.co/auth/v1/verify?token=pkce_1a2b&type=magiclink&redirect_to=https%3A%2F%2Fexample.github.io'),
+    { kind: 'email-link' },
+  );
+  assert.equal(parseSignInInput(''), null);
+  assert.equal(parseSignInInput('12345'), null, 'too short for a code');
+  assert.equal(parseSignInInput('Call +47 99 99 99 99 to finish'), null, 'free text is never treated as a code');
+  assert.equal(parseSignInInput('<img src=x>'), null);
+});
+
+test('a code pasted into the Home Screen app signs in with the secret kept there', () => withFakeAuth(['sent'], async (server, client) => {
+  await client.sendCode('me@example.com', { remember: true });
+  server.link = server.challenges[0];
+  // The link opened in Safari, which showed the code; it is pasted back into the app.
+  const entry = parseSignInInput('  3f1c9c1e-2b44-4a8e-9a55-0c1d2e3f4a5b \n');
+  assert.equal(entry.kind, 'link');
+  const user = await client.exchangeLinkCode(entry.value);
+  assert.equal(user.id, USER_ID);
+  assert.equal(server.tokenCalls, 1);
+  assert.equal(globalThis.localStorage.getItem(PENDING_KEY), null, 'the used secret is cleared');
 }));
