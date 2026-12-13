@@ -15,6 +15,8 @@ require 'json'
 require 'securerandom'
 require 'uri'
 require 'time'
+require 'base64'
+require 'digest'
 
 ROOT = File.expand_path('..', __dir__)
 APP_DIR = File.join(ROOT, 'app')
@@ -95,8 +97,10 @@ end
 # ---------- /auth/v1 ----------
 
 def handle_auth(req, res)
-  return auth_error(res, 401, 'no_api_key', 'Invalid API key') unless req['apikey'] == API_KEY
   path = req.path.sub(%r{^/auth/v1}, '')
+  # Email links are opened directly in the browser, so they carry no API key.
+  link_click = req.request_method == 'GET' && path == '/verify'
+  return auth_error(res, 401, 'no_api_key', 'Invalid API key') unless link_click || req['apikey'] == API_KEY
   body = parse_body(req)
   STORE.synchronize do
     case [req.request_method, path]
@@ -109,12 +113,54 @@ def handle_auth(req, res)
         return auth_error(res, 429, 'over_email_send_rate_limit', "For security purposes, you can only request this after #{wait} seconds.")
       end
       code = format('%06d', SecureRandom.random_number(1_000_000))
-      STORE.otps[email] = { 'code' => code, 'sent' => Time.now.to_i, 'exp' => Time.now.to_i + 600, 'tries' => 0 }
-      $stdout.puts "\n  ✉️  [mock email] Sign-in code for #{email}: #{code}\n\n"
+      link_token = SecureRandom.hex(16)
+      redirect_to = query(req)['redirect_to'].to_s
+      STORE.otps[email] = {
+        'code' => code, 'link_token' => link_token, 'challenge' => body['code_challenge'].to_s,
+        'redirect_to' => redirect_to, 'sent' => Time.now.to_i, 'exp' => Time.now.to_i + 600, 'tries' => 0
+      }
+      link = "http://localhost:#{PORT}/auth/v1/verify?token=#{link_token}&type=magiclink&redirect_to=#{URI.encode_www_form_component(redirect_to)}"
+      $stdout.puts "\n  ✉️  [mock email] Sign-in code for #{email}: #{code}\n      or open: #{link}\n\n"
       $stdout.flush
-      # Local demo only: hand the code back so the app can show it on screen.
-      # Real Supabase never does this - the code only goes to the inbox.
-      json(res, 200, { 'dev_code' => code })
+      # Local demo only: hand the code and link back so the app can show them.
+      # Real Supabase never does this - they only go to the inbox.
+      json(res, 200, { 'dev_code' => code, 'dev_link' => link })
+    when %w[GET /verify]
+      # The link in the email: on success, redirect back to the app with a one-time
+      # PKCE code that only the browser holding the verifier can exchange.
+      q = query(req)
+      email, otp = STORE.otps.find { |_, o| o['link_token'] == q['token'].to_s }
+      target = otp ? otp['redirect_to'] : q['redirect_to'].to_s
+      target = "http://localhost:#{PORT}/" if target.empty?
+      if otp.nil? || otp['exp'] < Time.now.to_i
+        res.status = 303
+        res['Location'] = "#{target}#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired"
+        return
+      end
+      STORE.otps.delete(email)
+      user = STORE.db['users'][email] ||= { 'id' => SecureRandom.uuid, 'email' => email }
+      auth_code = SecureRandom.uuid
+      STORE.db['flows'] ||= {}
+      STORE.db['flows'][auth_code] = { 'user_id' => user['id'], 'challenge' => otp['challenge'], 'exp' => Time.now.to_i + 300 }
+      STORE.save!
+      res.status = 303
+      res['Location'] = "#{target}#{target.include?('?') ? '&' : '?'}code=#{auth_code}"
+    when %w[POST /token]
+      grant = query(req)['grant_type']
+      if grant == 'pkce'
+        flow = (STORE.db['flows'] || {}).delete(body['auth_code'].to_s)
+        STORE.save!
+        return auth_error(res, 404, 'flow_state_not_found', 'invalid flow state, no valid flow state found') unless flow && flow['exp'] >= Time.now.to_i
+        expected = Base64.urlsafe_encode64(Digest::SHA256.digest(body['code_verifier'].to_s), padding: false)
+        return auth_error(res, 403, 'bad_code_verifier', 'code challenge does not match previously saved code verifier') unless expected == flow['challenge']
+        user = STORE.db['users'].values.find { |u| u['id'] == flow['user_id'] }
+        return json(res, 200, new_session(user))
+      end
+      return auth_error(res, 400, 'unsupported_grant_type', 'unsupported grant type') unless grant == 'refresh_token'
+      user_id = STORE.db['refresh'].delete(body['refresh_token'].to_s)
+      user = user_id && STORE.db['users'].values.find { |u| u['id'] == user_id }
+      return auth_error(res, 400, 'refresh_token_not_found', 'Invalid Refresh Token: Refresh Token Not Found') unless user
+      json(res, 200, new_session(user))
     when %w[POST /verify]
       email = body['email'].to_s.strip.downcase
       otp = STORE.otps[email]
@@ -127,12 +173,6 @@ def handle_auth(req, res)
       end
       STORE.otps.delete(email)
       user = STORE.db['users'][email] ||= { 'id' => SecureRandom.uuid, 'email' => email }
-      json(res, 200, new_session(user))
-    when %w[POST /token]
-      return auth_error(res, 400, 'unsupported_grant_type', 'unsupported grant type') unless query(req)['grant_type'] == 'refresh_token'
-      user_id = STORE.db['refresh'].delete(body['refresh_token'].to_s)
-      user = user_id && STORE.db['users'].values.find { |u| u['id'] == user_id }
-      return auth_error(res, 400, 'refresh_token_not_found', 'Invalid Refresh Token: Refresh Token Not Found') unless user
       json(res, 200, new_session(user))
     when %w[POST /logout]
       user_id = bearer_user(req)
