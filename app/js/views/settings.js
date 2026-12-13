@@ -342,7 +342,7 @@ export function settingsView(ctx) {
     h('ul', { class: 'stack-sm', style: { margin: 0, paddingLeft: '18px' } },
       h('li', 'Your budget is encrypted in this browser with AES-256-GCM before it is saved. The server stores only scrambled data.'),
       h('li', 'The encryption key is protected by your master password (PBKDF2-SHA256, 600,000 rounds) and by your recovery key. Neither ever leaves this device.'),
-      h('li', 'Signing in needs a one-time code sent to your email; your vault also needs your master password, so someone with only your email can\'t read your data.'),
+      h('li', 'Signing in needs a one-time link sent to your email (it only works in the browser that asked for it); your vault also needs your master password, so someone with only your email can\'t read your data.'),
       h('li', 'No ads, trackers, analytics or third-party scripts. The app auto-locks when you step away.')));
 
   return h('div', { class: 'stack-lg' }, account, security, preferences, categoriesCard(ctx), backups, about, danger);

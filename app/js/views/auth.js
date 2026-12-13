@@ -1,7 +1,7 @@
 // Screens shown before the vault is open: sign in with an emailed code, create a
 // master password, save the recovery key, unlock, and recover.
 
-import { h, icon, field, input, passwordInput, checkbox, errorText, busy, downloadFile, toast, recoveryKeyBox } from '../dom.js';
+import { h, fill, icon, field, input, passwordInput, checkbox, errorText, busy, downloadFile, toast, recoveryKeyBox } from '../dom.js';
 
 /** Clears a form's error message as soon as the person edits anything. */
 function clearOnInput(form, error) {
@@ -47,69 +47,76 @@ export function renderNotConfigured(root) {
       h('p', { class: 'muted small' }, 'Full step-by-step instructions are in docs/SETUP.md in the project repository.'))));
 }
 
-// ---------- Sign in (email + one-time code) ----------
+// ---------- Sign in (emailed link or one-time code) ----------
 
 export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode, onSignedIn }) {
   let email = '';
+  let remember = false;
   let devCode = '';
 
   function emailStep(info) {
     const emailInput = input({ type: 'email', name: 'email', required: true, autocomplete: 'email', maxlength: 254, placeholder: 'you@example.com', value: email });
+    const rememberBox = checkbox('Remember this device for 30 days', remember);
     const error = errorText();
-    const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Email me a sign-in code');
-    const form = h('form', { class: 'stack', novalidate: true }, notice(info), field('Email address', emailInput), error, submit);
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Email me a sign-in link');
+    const form = h('form', { class: 'stack', novalidate: true }, notice(info), field('Email address', emailInput), rememberBox.el, error, submit);
+    clearOnInput(form, error);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       busy(submit, error, async () => {
         const value = emailInput.value.trim().toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Error('Please enter a valid email address.');
-        const result = await sendCode(value);
+        remember = rememberBox.box.checked;
+        const result = await sendCode(value, remember);
         devCode = dev && typeof result?.dev_code === 'string' ? result.dev_code : '';
         email = value;
-        codeStep();
+        checkEmailStep();
       }, 'Sending…')();
     });
-    root.replaceChildren(layout('Sign in', 'We\'ll email you a one-time code. New here? The same step creates your account.', form));
+    root.replaceChildren(layout('Sign in', 'We\'ll email you a secure sign-in link. New here? The same step creates your account.', form));
     emailInput.focus();
   }
 
-  function codeStep() {
+  function checkEmailStep() {
     const codeInput = input({
       class: 'input code-input', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code',
-      required: true, maxlength: 10, placeholder: '••••••', 'aria-label': 'Sign-in code',
+      maxlength: 10, placeholder: '••••••', 'aria-label': 'Sign-in code',
     });
-    const remember = checkbox('Remember this device for 30 days', false);
     const error = errorText();
-    const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Verify and continue');
-    const resend = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true }, 'Resend code');
+    const submit = h('button', { type: 'submit', class: 'btn btn-block' }, 'Continue with code');
+    const resend = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: true }, 'Send again');
     let seconds = 60;
     const tick = () => {
       if (!resend.isConnected) return;
       seconds -= 1;
       resend.disabled = seconds > 0;
-      resend.textContent = seconds > 0 ? `Resend code (${seconds}s)` : 'Resend code';
+      resend.textContent = seconds > 0 ? `Send again (${seconds}s)` : 'Send again';
       if (seconds > 0) setTimeout(tick, 1000);
     };
     setTimeout(tick, 0);
-    resend.addEventListener('click', busy(resend, error, async () => {
-      const result = await sendCode(email);
-      if (dev && typeof result?.dev_code === 'string') {
-        devCode = result.dev_code;
-        devNotice.replaceChildren(notice(`Local demo mode - no real email is sent. Your code is ${devCode}.`, 'warning'));
-      }
-      toast('A new code is on its way.');
-      seconds = 61;
-      setTimeout(tick, 0);
-    }));
-    const devNotice = h('div', {}, dev
+    const devNotice = h('div');
+    const showDevCode = () => fill(devNotice, dev
       ? notice(devCode
         ? `Local demo mode - no real email is sent. Your code is ${devCode}.`
         : 'Local demo mode: the code is printed in the terminal window running the dev server.', 'warning')
       : null);
+    showDevCode();
+    resend.addEventListener('click', busy(resend, error, async () => {
+      const result = await sendCode(email, remember);
+      if (dev && typeof result?.dev_code === 'string') {
+        devCode = result.dev_code;
+        showDevCode();
+      }
+      toast('A new email is on its way.');
+      seconds = 61;
+      setTimeout(tick, 0);
+    }));
     const form = h('form', { class: 'stack', novalidate: true },
-      dev ? devNotice : null,
-      field('6-digit code', codeInput, 'Codes expire after a short time. Check your spam folder if it doesn\'t arrive.'),
-      remember.el,
+      devNotice,
+      h('div', { class: 'callout' }, icon('info'), h('div', {},
+        h('strong', 'Open the link in the email'),
+        'Open it in this browser to finish signing in. You can close this tab afterwards. The link works once and expires soon. Check your spam folder if it doesn\'t arrive.')),
+      field('Got a code instead?', codeInput),
       error,
       submit,
       h('div', { class: 'row between' },
@@ -120,13 +127,12 @@ export function renderSignIn(root, { notice: message, dev, sendCode, verifyCode,
       e.preventDefault();
       busy(submit, error, async () => {
         const code = codeInput.value.replace(/\s/g, '');
-        if (!/^\d{6,10}$/.test(code)) throw new Error('Enter the code from the email (numbers only).');
-        await verifyCode(email, code, remember.box.checked);
+        if (!/^\d{6,10}$/.test(code)) throw new Error('Enter the code from the email (numbers only), or open the link in the email.');
+        await verifyCode(email, code, remember);
         onSignedIn();
       }, 'Verifying…')();
     });
-    root.replaceChildren(layout('Check your email', h('span', 'We sent a code to ', h('strong', email), '.'), form));
-    codeInput.focus();
+    root.replaceChildren(layout('Check your email', h('span', 'We sent a sign-in email to ', h('strong', email), '.'), form));
   }
 
   emailStep(message);
