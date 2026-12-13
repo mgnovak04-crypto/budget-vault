@@ -4,6 +4,7 @@ import './store.test.js';
 import './finance.test.js';
 import './csv.test.js';
 import './crypto.test.js';
+import './supabase.test.js';
 
 const result = await run(({ name, ok, error, ms }) => {
   console.log(`${ok ? '✓' : '✗'} ${name} (${ms} ms)`);

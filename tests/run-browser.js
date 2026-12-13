@@ -4,6 +4,7 @@ import './store.test.js';
 import './finance.test.js';
 import './csv.test.js';
 import './crypto.test.js';
+import './supabase.test.js';
 
 const list = document.getElementById('results');
 const summary = document.getElementById('summary');

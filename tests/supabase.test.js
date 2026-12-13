@@ -1,0 +1,107 @@
+import { test, assert } from './harness.js';
+import { createClient, ApiError } from '../app/js/supabase.js';
+
+const USER_ID = '7f1c9c1e-2b44-4a8e-9a55-0c1d2e3f4a5b';
+const PENDING_KEY = 'bv.pending-sign-in';
+
+function fakeStorage() {
+  const data = new Map();
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => { data.set(key, String(value)); },
+    removeItem: (key) => { data.delete(key); },
+  };
+}
+
+async function challengeOf(verifier) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  let binary = '';
+  for (const b of new Uint8Array(digest)) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Runs `fn` against a fake Supabase Auth server, with throwaway browser storage.
+ * `answers` says how each sign-in email request goes: 'sent', 'limited' (429) or
+ * 'lost' (the reply never arrives). Set `server.link` to the code challenge of the
+ * email whose link gets opened.
+ */
+async function withFakeAuth(answers, fn) {
+  const names = ['fetch', 'localStorage', 'sessionStorage'];
+  const saved = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const server = { challenges: [], link: null, tokenCalls: 0 };
+  const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  async function fakeFetch(url, init) {
+    const { pathname, searchParams } = new URL(url);
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (pathname === '/auth/v1/otp') {
+      const answer = answers[server.challenges.length] || 'sent';
+      server.challenges.push(answer === 'limited' ? null : body.code_challenge);
+      if (answer === 'limited') return reply(429, { code: 429, error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+      if (answer === 'lost') throw new TypeError('Failed to fetch');
+      return reply(200, {});
+    }
+    if (pathname === '/auth/v1/token' && searchParams.get('grant_type') === 'pkce') {
+      server.tokenCalls += 1;
+      if (await challengeOf(body.code_verifier) !== server.link) {
+        return reply(400, { code: 400, error_code: 'bad_code_verifier', msg: 'code challenge does not match previously saved code verifier' });
+      }
+      return reply(200, { access_token: 'access', refresh_token: 'refresh', expires_in: 3600, user: { id: USER_ID, email: 'me@example.com' } });
+    }
+    return reply(404, { msg: `unexpected request ${pathname}` });
+  }
+  const install = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  install('fetch', fakeFetch);
+  install('localStorage', fakeStorage());
+  install('sessionStorage', fakeStorage());
+  try {
+    await fn(server, createClient({ url: 'https://example.supabase.co', key: 'sb_publishable_test' }));
+  } finally {
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+}
+
+test('a refused "Send again" keeps the link in the first email working', () => withFakeAuth(['sent', 'limited'], async (server, client) => {
+  await client.sendCode('me@example.com', { remember: true });
+  await assert.rejects(() => client.sendCode('me@example.com'), ApiError);
+  server.link = server.challenges[0];
+  const user = await client.exchangeLinkCode('auth-code');
+  assert.equal(user.id, USER_ID);
+  assert.equal(server.tokenCalls, 1, 'tries the right verifier first');
+  assert.equal(globalThis.localStorage.getItem(PENDING_KEY), null, 'forgets the verifiers once signed in');
+}));
+
+test('when a reply is lost, the link from the earlier email still signs in', () => withFakeAuth(['sent', 'lost'], async (server, client) => {
+  await client.sendCode('me@example.com');
+  await assert.rejects(() => client.sendCode('me@example.com'), ApiError);
+  server.link = server.challenges[0];
+  const user = await client.exchangeLinkCode('auth-code');
+  assert.equal(user.id, USER_ID);
+  assert.equal(server.tokenCalls, 2, 'tries the newest verifier, then the earlier one');
+}));
+
+test('sign-in links stay compatible with the previous version of the app', () => withFakeAuth([], async (server, client) => {
+  // The newest request is stored where the previous version looks for it...
+  await client.sendCode('me@example.com');
+  const stored = JSON.parse(globalThis.localStorage.getItem(PENDING_KEY));
+  assert.equal(await challengeOf(stored.verifier), server.challenges[0]);
+  // ...and a sign-in the previous version started still completes.
+  const verifier = 'v'.repeat(43);
+  globalThis.localStorage.setItem(PENDING_KEY, JSON.stringify({ verifier, email: 'me@example.com', remember: false, created: Date.now() }));
+  server.link = await challengeOf(verifier);
+  assert.equal((await client.exchangeLinkCode('auth-code')).id, USER_ID);
+}));
+
+test('a link opened in another browser explains what to do', () => withFakeAuth([], async (server, client) => {
+  let error;
+  try {
+    await client.exchangeLinkCode('auth-code');
+  } catch (err) {
+    error = err;
+  }
+  assert.equal(error?.code, 'pkce_missing');
+  assert.equal(server.tokenCalls, 0);
+}));
