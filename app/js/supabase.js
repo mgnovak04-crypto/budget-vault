@@ -47,9 +47,12 @@ function loadStoredSession() {
 // ---------- PKCE for emailed sign-in links ----------
 // The verifier stays in this browser for up to an hour; the link's one-time code
 // is useless without it, so a forwarded or intercepted link can't sign anyone in.
+// The last few verifiers are kept (newest first), so the link in an email that is
+// already on its way keeps working after "Send again".
 
 const PENDING_KEY = 'bv.pending-sign-in';
 const PENDING_MAX_AGE = 60 * 60 * 1000;
+const PENDING_LIMIT = 3;
 
 function base64url(bytes) {
   let binary = '';
@@ -63,20 +66,29 @@ async function pkcePair() {
   return { verifier, challenge: base64url(new Uint8Array(digest)) };
 }
 
-function savePending(value) {
-  try { globalThis.localStorage?.setItem(PENDING_KEY, JSON.stringify(value)); } catch { /* storage blocked */ }
+// Stored as the newest entry plus an `older` list, which older versions of the
+// app (that read a single entry) still understand.
+function savePending(list) {
+  try {
+    const [newest, ...older] = list.slice(0, PENDING_LIMIT);
+    if (newest) globalThis.localStorage?.setItem(PENDING_KEY, JSON.stringify({ ...newest, older }));
+    else globalThis.localStorage?.removeItem(PENDING_KEY);
+  } catch { /* storage blocked */ }
 }
 
 function loadPending() {
   try {
     const value = JSON.parse(globalThis.localStorage?.getItem(PENDING_KEY) || 'null');
-    if (value && typeof value.verifier === 'string' && Date.now() - value.created < PENDING_MAX_AGE) return value;
+    if (!value || typeof value !== 'object') return [];
+    const { older, ...newest } = value;
+    return [newest, ...(Array.isArray(older) ? older : [])]
+      .filter((p) => p && typeof p.verifier === 'string' && Date.now() - p.created < PENDING_MAX_AGE);
   } catch { /* corrupt entry */ }
-  return null;
+  return [];
 }
 
 function clearPending() {
-  try { globalThis.localStorage?.removeItem(PENDING_KEY); } catch { /* ignore */ }
+  savePending([]);
 }
 
 function friendlyError(status, body) {
@@ -107,7 +119,9 @@ function friendlyError(status, body) {
     return new ApiError(
       seconds
         ? `For security, please wait ${seconds[1]} seconds before requesting another code.`
-        : 'Too many emails were sent recently. Please wait a few minutes and try again.',
+        : 'Too many sign-in emails were sent recently. Please wait before asking for another - with '
+          + "Supabase's built-in email service this can take up to an hour. If a sign-in email already "
+          + 'arrived, you can still use its link.',
       { status: 429, code: codeText || 'rate_limited' },
     );
   }
@@ -250,12 +264,19 @@ export function createClient({ url, key }) {
      */
     async sendCode(email, { remember = false, redirectTo } = {}) {
       const { verifier, challenge } = await pkcePair();
-      savePending({ verifier, email, remember, created: Date.now() });
+      savePending([{ verifier, email, remember, created: Date.now() }, ...loadPending()]);
       const query = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
-      return request(`/auth/v1/otp${query}`, {
-        method: 'POST',
-        body: { email, create_user: true, code_challenge: challenge, code_challenge_method: 's256' },
-      });
+      try {
+        return await request(`/auth/v1/otp${query}`, {
+          method: 'POST',
+          body: { email, create_user: true, code_challenge: challenge, code_challenge_method: 's256' },
+        });
+      } catch (err) {
+        // The server refused (for example a rate limit), so no email carries this
+        // verifier. After a network error the email may still be on its way.
+        if (err.status) savePending(loadPending().filter((p) => p.verifier !== verifier));
+        throw err;
+      }
     },
 
     async verifyCode(email, code, { remember = false } = {}) {
@@ -271,22 +292,33 @@ export function createClient({ url, key }) {
     /** Completes sign-in from an emailed link (?code=... in the URL). */
     async exchangeLinkCode(authCode) {
       const pending = loadPending();
-      if (!pending) {
+      if (!pending.length) {
         throw new ApiError('Open the sign-in link in the same browser where you asked for it, or request a new link here.', { code: 'pkce_missing' });
       }
-      const data = await request('/auth/v1/token?grant_type=pkce', {
-        method: 'POST',
-        body: { auth_code: authCode, code_verifier: pending.verifier },
-      });
-      clearPending();
-      setSession(fromTokenResponse(data, { remember: pending.remember, login_at: Date.now() }));
-      return session.user;
+      // The newest request is the likeliest match; older ones cover a link from an
+      // earlier email. Only a verifier mismatch is worth trying the next one.
+      let failure;
+      for (const { verifier, remember } of pending) {
+        try {
+          const data = await request('/auth/v1/token?grant_type=pkce', {
+            method: 'POST',
+            body: { auth_code: authCode, code_verifier: verifier },
+          });
+          clearPending();
+          setSession(fromTokenResponse(data, { remember, login_at: Date.now() }));
+          return session.user;
+        } catch (err) {
+          failure = err;
+          if (err.code !== 'bad_code_verifier') break;
+        }
+      }
+      throw failure;
     },
 
     /** Completes sign-in from an older-style link that puts tokens in the URL fragment. */
     async adoptLinkTokens({ access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, expires_at: expiresAt }) {
       const user = await request('/auth/v1/user', { token: accessToken });
-      const pending = loadPending();
+      const [pending] = loadPending();
       clearPending();
       setSession(fromTokenResponse(
         { access_token: accessToken, refresh_token: refreshToken, expires_in: Number(expiresIn), expires_at: Number(expiresAt) || undefined, user },
