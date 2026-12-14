@@ -405,8 +405,13 @@ async function main() {
       await p.screenshot({ path: join(OUT, 'phone-transactions.png'), fullPage: true });
       await go(p, 'budgets');
       await p.screenshot({ path: join(OUT, 'phone-budgets.png'), fullPage: true });
-      const [scrollW, clientW] = await p.evaluate(() => { const w = document.querySelector('.budgets-table').closest('.table-wrap'); return [w.scrollWidth, w.clientWidth]; });
-      if (scrollW > clientW + 1) fail(`the budgets table should fit a phone without scrolling, it is ${scrollW - clientW}px too wide`);
+      // It fits a smaller phone too, so fonts that run a little wider don't tip it over.
+      for (const width of [390, 360]) {
+        await p.setViewportSize({ width, height: 844 });
+        const [scrollW, clientW] = await p.evaluate(() => { const w = document.querySelector('.budgets-table').closest('.table-wrap'); return [w.scrollWidth, w.clientWidth]; });
+        if (scrollW > clientW + 1) fail(`the budgets table should fit a ${width}px phone without scrolling, it is ${scrollW - clientW}px too wide`);
+      }
+      await p.setViewportSize({ width: 390, height: 664 });
       await expectText(p.locator('tr', { hasText: 'Groceries' }), /Carry over.*3 404,50 kr/, 'carry-over and what is left on a phone');
       await go(p, 'payoff');
       await p.screenshot({ path: join(OUT, 'phone-payoff.png'), fullPage: true });

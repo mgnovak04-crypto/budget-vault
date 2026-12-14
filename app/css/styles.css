@@ -1132,9 +1132,9 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 /* Budgets on a phone: category, budget, spent and left fit without scrolling sideways. */
 @media (max-width: 640px) {
   .budgets-table .hide-phone { display: none; }
-  .budgets-table .input-inline { width: 5rem; }
-  .budgets-table td.r { white-space: normal; }
-  .budgets-table td:first-child { min-width: 0; }
+  .budgets-table .input-inline { width: 5.25rem; padding-left: 6px; padding-right: 6px; }
+  .budgets-table td.r { white-space: normal; font-size: 0.86rem; }
+  .budgets-table td:first-child { min-width: 0; overflow-wrap: anywhere; }
   .budgets-table .badge { display: none; }
-  .budgets-table td, .budgets-table th { padding-left: 6px; padding-right: 6px; }
+  .budgets-table td, .budgets-table th { padding-left: 4px; padding-right: 4px; }
 }
