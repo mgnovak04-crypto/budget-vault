@@ -12,6 +12,7 @@ import { hideTip } from './charts.js';
 import { createVaultSession, openVaultData } from './vault.js';
 import { createDeviceStore } from './device.js';
 import { enableOffline } from './offline.js';
+import { syncReminders } from './reminders.js';
 import * as auth from './views/auth.js';
 import { dashboardView } from './views/dashboard.js';
 import { transactionsView, transactionDialog } from './views/transactions.js';
@@ -301,8 +302,12 @@ function enterApp(row, vaultKey, { synced, data, dirty = false }) {
     dirty,
     device: state.device,
     keepCopy: state.client.remember, // kept between visits only on a remembered device
-    onStatus: (saveState, info) => { if (state.vault === session) setSaveStatus(saveState, info); },
-    onRemoteChange: () => { if (state.vault === session) remoteChanged(); },
+    onStatus: (saveState, info) => {
+      if (state.vault !== session) return;
+      setSaveStatus(saveState, info);
+      if (saveState === 'saved') reminderSync();
+    },
+    onRemoteChange: () => { if (state.vault === session) { remoteChanged(); reminderSync(); } },
     onGone: (reason) => { if (state.vault === session) vaultGone(reason); },
     isBusy: isEditing,
   });
@@ -318,6 +323,33 @@ function enterApp(row, vaultKey, { synced, data, dirty = false }) {
   if (!currentRouteId()) history.replaceState(null, '', '#/dashboard');
   render();
   syncNow({ force: true }); // anything saved elsewhere since this copy was read
+  reminderSync({ force: true });
+}
+
+// ---------- Bill reminders ----------
+// After each save (and change from another device), the server's reminders are
+// brought up to date for every device that has them on (see reminders.js).
+
+let reminderTimer = null;
+let reminderForce = false;
+function reminderSync({ force = false } = {}) {
+  reminderForce ||= force;
+  clearTimeout(reminderTimer);
+  reminderTimer = setTimeout(async () => {
+    const session = state.vault;
+    if (!session || config.dev === true || !session.data.reminderDevices?.length || navigator.onLine === false) return;
+    const forced = reminderForce;
+    reminderForce = false;
+    try {
+      const { missing } = await syncReminders(state.client, session.data, { force: forced });
+      if (missing.length && state.vault === session) {
+        // Turned off or unsubscribed elsewhere: forget those devices.
+        session.update((d) => { d.reminderDevices = d.reminderDevices.filter((x) => !missing.includes(x.id)); });
+      }
+    } catch (err) {
+      console.warn("Couldn't update bill reminders:", err?.message || err);
+    }
+  }, 2500);
 }
 
 function currentRouteId() {
@@ -452,6 +484,8 @@ function context() {
     },
     lock: (notice) => lock(notice),
     signOut: (scope) => signOut(scope),
+    dev: config.dev === true,
+    syncReminders: () => reminderSync({ force: true }),
     accountDeleted: () => {
       const userId = state.userId;
       teardown();

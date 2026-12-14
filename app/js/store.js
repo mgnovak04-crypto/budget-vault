@@ -69,6 +69,8 @@ export function createEmptyData(now = new Date()) {
     events: [],
     assets: [],
     netWorthHistory: [],
+    // Devices that get bill reminders, each with the key its reminders are encrypted with.
+    reminderDevices: [],
   };
 }
 
@@ -361,6 +363,13 @@ export function normalizeData(raw) {
     }
   }
   data.netWorthHistory = [...history.values()].sort((a, b) => a.month.localeCompare(b.month));
+
+  data.reminderDevices = arrayOf(src.reminderDevices, (d) => {
+    const deviceId = typeof d.id === 'string' && /^[0-9a-f-]{36}$/i.test(d.id) ? d.id.toLowerCase() : null;
+    const key = typeof d.key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(d.key) ? d.key : null;
+    if (!deviceId || !key) return null;
+    return { id: deviceId, key, name: text(d.name, 40) || 'Device', added: isoDate(d.added) || '' };
+  }, 10).filter((d, i, all) => all.findIndex((x) => x.id === d.id) === i);
 
   data.schema = SCHEMA_VERSION;
   return data;

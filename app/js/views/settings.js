@@ -1,5 +1,5 @@
 import {
-  h, icon, modal, field, input, select, segmented, passwordInput, errorText, busy, toast, confirmDialog,
+  h, fill, icon, modal, field, input, select, segmented, passwordInput, errorText, busy, toast, confirmDialog,
   downloadFile, pickFile, recoveryKeyBox,
 } from '../dom.js';
 import { NUMBER_STYLES, money } from '../format.js';
@@ -9,6 +9,7 @@ import {
 import { AUTO_LOCK_CHOICES, createEmptyData, normalizeData, slugify } from '../store.js';
 import { card, callout, currencySelect } from './common.js';
 import { deleteAllTransactions } from './transactions.js';
+import { support, thisDevice, enableHere, disableHere, sendTest } from '../reminders.js';
 
 const BACKUP_FORMAT = 'budget-vault-encrypted-backup';
 const EXPORT_FORMAT = 'budget-vault-export';
@@ -198,6 +199,97 @@ async function importBackup(ctx) {
   const dlg = modal('Restore encrypted backup', form);
 }
 
+/**
+ * Bill reminders: notifications the evening before a bill or debt payment is due,
+ * and on payday. Turned on per device; the reminders are encrypted for each device.
+ */
+function remindersCard(ctx) {
+  const host = h('div', { class: 'stack' });
+  const devices = ctx.data.reminderDevices;
+  const body = (...children) => fill(host, children);
+  const others = (hereId) => devices.filter((d) => d.id !== hereId);
+
+  async function render() {
+    if (ctx.dev) {
+      body(h('p', { class: 'small muted' }, 'Reminders need the real server, so they are off in local demo mode.'));
+      return;
+    }
+    const here = await thisDevice();
+    const hereOn = Boolean(here && devices.some((d) => d.id === here.id));
+    const why = support();
+    const otherList = others(here?.id);
+    const status = hereOn
+      ? h('div', { class: 'row between' },
+        h('div', {}, h('div', { class: 'strong' }, 'On for this device'),
+          h('div', { class: 'small muted' }, 'The evening before a bill or debt payment is due, and on payday.')),
+        h('div', { class: 'row' },
+          h('button', { type: 'button', class: 'btn', onclick: busyClick(async () => { await sendTest(ctx.client, devices.find((d) => d.id === here.id)); toast('Test sent. It should arrive in a few seconds.'); }) }, 'Send a test'),
+          h('button', { type: 'button', class: 'btn btn-ghost', onclick: busyClick(turnOff) }, 'Turn off')))
+      : why === 'ok'
+        ? h('div', { class: 'row between' },
+          h('div', {}, h('div', { class: 'strong' }, 'Get reminders on this device'),
+            h('div', { class: 'small muted' }, 'A notification the evening before a bill or debt payment is due, and on payday.')),
+          h('button', { type: 'button', class: 'btn btn-primary', onclick: busyClick(turnOn) }, 'Turn on'))
+        : h('div', { class: 'callout info' }, icon('info'), h('div',
+          why === 'install'
+            ? [h('strong', 'Add Budget Vault to your Home Screen first.'), h('span', ' On iPhone, notifications only work in the app opened from the Home Screen: in Safari tap Share, then Add to Home Screen, and open it from there.')]
+            : why === 'blocked'
+              ? [h('strong', 'Notifications are blocked for Budget Vault.'), h('span', ' Allow them in your browser or phone settings, then come back here.')]
+              : h('span', 'This browser can\'t show notifications from Budget Vault.')));
+    body(
+      status,
+      otherList.length ? h('div', { class: 'stack-sm' },
+        h('div', { class: 'small muted' }, 'Also on:'),
+        otherList.map((d) => h('div', { class: 'row between' },
+          h('span', {}, d.name, d.added ? h('span', { class: 'small muted' }, ` · since ${d.added}`) : null),
+          h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: busyClick(() => removeOther(d)) }, 'Remove')))) : null,
+      h('p', { class: 'small muted' }, 'Reminders are encrypted on your devices before they reach the server, so it only knows when to send something, not what it says.'));
+  }
+
+  function busyClick(fn) {
+    return async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      try {
+        await fn();
+      } catch (err) {
+        toast(err?.message || 'Something went wrong. Try again.', 'error');
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+
+  async function turnOn() {
+    const device = await enableHere(ctx.client);
+    ctx.update((d) => {
+      d.reminderDevices = d.reminderDevices.filter((x) => x.id !== device.id);
+      d.reminderDevices.push(device);
+    });
+    ctx.syncReminders();
+    try { await sendTest(ctx.client, device); } catch { /* the reminders still work */ }
+    toast('Reminders are on for this device.');
+  }
+
+  async function turnOff() {
+    const here = await thisDevice();
+    await disableHere(ctx.client, here?.id);
+    ctx.update((d) => { d.reminderDevices = d.reminderDevices.filter((x) => x.id !== here?.id); });
+    ctx.syncReminders();
+    toast('Reminders are off for this device.');
+  }
+
+  async function removeOther(device) {
+    await ctx.client.push.removeDevice(device.id);
+    ctx.update((d) => { d.reminderDevices = d.reminderDevices.filter((x) => x.id !== device.id); });
+    ctx.syncReminders();
+    toast(`Reminders are off for ${device.name}.`);
+  }
+
+  render();
+  return card('Bill reminders', null, host);
+}
+
 export function settingsView(ctx) {
   const { data, user } = ctx;
   const stamp = new Date().toISOString().slice(0, 10);
@@ -248,6 +340,8 @@ export function settingsView(ctx) {
       h('div', { class: 'row between' },
         h('div', {}, h('div', { class: 'strong' }, 'Appearance'), h('div', { class: 'small muted' }, 'Saved on this device only.')),
         segmented('theme', [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], ctx.getTheme(), (v) => ctx.setTheme(v)))));
+
+  const reminders = remindersCard(ctx);
 
   const backups = card('Backups & exports', 'Keep a copy of your data outside the app.',
     h('div', { class: 'stack' },
@@ -346,5 +440,5 @@ export function settingsView(ctx) {
       h('li', 'Signing in needs a one-time link sent to your email (it only works in the browser that asked for it); your vault also needs your master password, so someone with only your email can\'t read your data.'),
       h('li', 'No ads, trackers, analytics or third-party scripts. The app auto-locks when you step away.')));
 
-  return h('div', { class: 'stack-lg' }, account, security, preferences, categoriesCard(ctx), backups, about, danger);
+  return h('div', { class: 'stack-lg' }, account, security, preferences, reminders, categoriesCard(ctx), backups, about, danger);
 }

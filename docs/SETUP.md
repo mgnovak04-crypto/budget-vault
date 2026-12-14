@@ -61,6 +61,25 @@ the app also accepts the typed code.
 3. **Save your recovery key** somewhere safe and offline. It's the only way back in if you forget the master password.
 4. Pick your currency on the dashboard (NOK, USD, EUR, GBP, …) and follow the *Get started* steps.
 
+## 6. Bill reminders on your phone (optional)
+
+> **Status for this repository:** done. The tables, the `budget-vault-reminders`
+> function and the 5-minute schedule are set up in project `ciivionmdtzbgpbdykhz`.
+
+Budget Vault can send a notification the evening before a bill or debt payment is
+due, and on payday. The reminders are encrypted on your devices with a key the
+server never sees, so the server only knows *when* to send something.
+
+1. **SQL Editor** → run [`supabase/reminders.sql`](../supabase/reminders.sql).
+2. Deploy the Edge Function in [`supabase/functions/budget-vault-reminders`](../supabase/functions/budget-vault-reminders)
+   with JWT verification **off** (it checks sign-ins itself):
+   `supabase functions deploy budget-vault-reminders --no-verify-jwt`.
+   It makes its own sending keys the first time it runs; there are no secrets to add.
+3. **SQL Editor** → run [`supabase/reminders-cron.sql`](../supabase/reminders-cron.sql)
+   after putting your project's reference in the URL. It checks for due reminders every 5 minutes.
+4. In the app: **Settings** → **Bill reminders** → **Turn on**. On an iPhone this only
+   works in the app opened from the Home Screen (iOS 16.4 or later).
+
 ## Good to know
 
 - **Email limits.** Supabase's built-in email only delivers to the members of your

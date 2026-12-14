@@ -407,6 +407,50 @@ export function createClient({ url, key }) {
       },
     },
 
+    /** Bill reminders (see reminders.js and supabase/reminders.sql). */
+    push: {
+      /** The server's public key that browsers subscribe with. */
+      async vapidKey() {
+        const data = await request('/functions/v1/budget-vault-reminders', { method: 'POST', body: { action: 'key' } });
+        if (!data || typeof data.publicKey !== 'string') throw new ApiError('Reminders are not set up on the server yet.', { code: 'push_unavailable' });
+        return data;
+      },
+      /** Registers this browser's push subscription; returns its id. */
+      async addDevice({ endpoint, p256dh, auth }) {
+        const rows = await authed('/rest/v1/vault_push_subscriptions?on_conflict=user_id,endpoint', {
+          method: 'POST',
+          body: { endpoint, p256dh, auth, user_id: session.user.id },
+          headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+        });
+        if (Array.isArray(rows) && rows[0]?.id) return rows[0].id;
+        // Already registered (the insert was ignored): look it up.
+        const found = await authed(`/rest/v1/vault_push_subscriptions?select=id&user_id=eq.${userId()}&endpoint=eq.${encodeURIComponent(endpoint)}`);
+        if (!found?.[0]?.id) throw new ApiError("Couldn't register this device for reminders.");
+        return found[0].id;
+      },
+      async removeDevice(id) {
+        await authed(`/rest/v1/vault_push_subscriptions?id=eq.${encodeURIComponent(id)}&user_id=eq.${userId()}`, { method: 'DELETE' });
+      },
+      async deviceIds() {
+        const rows = await authed(`/rest/v1/vault_push_subscriptions?select=id&user_id=eq.${userId()}`);
+        return Array.isArray(rows) ? rows.map((r) => r.id) : [];
+      },
+      /** Replaces every waiting reminder with `rows` ({ subscription_id, send_at, payload }). */
+      async replaceReminders(rows) {
+        await authed(`/rest/v1/vault_push_reminders?user_id=eq.${userId()}`, { method: 'DELETE' });
+        for (let i = 0; i < rows.length; i += 200) {
+          await authed('/rest/v1/vault_push_reminders', {
+            method: 'POST',
+            body: rows.slice(i, i + 200).map((r) => ({ ...r, user_id: session.user.id })),
+            headers: { Prefer: 'return=minimal' },
+          });
+        }
+      },
+      async test(subscriptionId, payload) {
+        return authed('/functions/v1/budget-vault-reminders', { method: 'POST', body: { action: 'test', subscription_id: subscriptionId, payload } });
+      },
+    },
+
     /** Permanently deletes the account and its vault (see delete_my_account in setup.sql). */
     async deleteAccount() {
       await authed('/rest/v1/rpc/delete_my_account', { method: 'POST', body: {} });
