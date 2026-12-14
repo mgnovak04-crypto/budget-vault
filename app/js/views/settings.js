@@ -122,6 +122,7 @@ function categoriesCard(ctx) {
             for (const t of d.transactions) if (t.categoryId === c.id) t.categoryId = 'other';
             for (const b of d.bills) if (b.categoryId === c.id) b.categoryId = 'other';
             delete d.budgets[c.id];
+            delete d.rollover[c.id];
             for (const plan of Object.values(d.plans)) delete plan.categories[c.id];
           });
         },

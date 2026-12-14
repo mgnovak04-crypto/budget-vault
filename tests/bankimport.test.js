@@ -139,3 +139,14 @@ test('two payments of a twice-a-month bill in one import add up', () => {
   const gym = data.bills.find((b) => b.id === 'gym');
   assert.deepEqual(gym.payments, [{ month: '2026-12', date: '2026-12-16', amount: 600_00 }]);
 });
+
+test('a purchase split across categories still counts as already imported', () => {
+  const data = budget();
+  data.transactions.push(
+    { id: 's-a', date: '2026-12-01', type: 'expense', amount: 245_50, categoryId: 'groceries', note: 'REMA 1000 GRUNERLOKKA', splitId: 'sp' },
+    { id: 's-b', date: '2026-12-01', type: 'expense', amount: 100_00, categoryId: 'shopping', note: 'REMA 1000 GRUNERLOKKA', splitId: 'sp' },
+  );
+  const p = buildImport([['01.12.2026', 'REMA 1000 GRUNERLOKKA', '-345,50']], MAPPING, normalizeData(data));
+  assert.equal(p[0].include, false);
+  assert.ok(/Already in your transactions/.test(p[0].reason), p[0].reason);
+});

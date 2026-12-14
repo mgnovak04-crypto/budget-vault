@@ -150,6 +150,16 @@ export function buildImport(rows, mapping, data) {
   const categoryIds = new Set(data.categories.map((c) => c.id));
   const history = categoryHistory(data.transactions);
   const existing = new Set(data.transactions.map((t) => `${t.date}|${t.amount}|${t.type}|${merchantKey(t.note)}`));
+  // A purchase split across categories still matches the bank's one row for it.
+  const splits = new Map();
+  for (const t of data.transactions) {
+    if (t.splitId) {
+      const s = splits.get(t.splitId) || { ...t, amount: 0 };
+      s.amount += t.amount;
+      splits.set(t.splitId, s);
+    }
+  }
+  for (const t of splits.values()) existing.add(`${t.date}|${t.amount}|${t.type}|${merchantKey(t.note)}`);
   const out = [];
 
   body.forEach((row, index) => {

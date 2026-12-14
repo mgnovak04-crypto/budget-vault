@@ -49,6 +49,9 @@ async function step(name, fn) {
 // ---------- The local server ----------
 
 async function startServer(dbFile) {
+  // Another server on the port would answer instead of ours, with its own sign-in limits.
+  const taken = await fetch(BASE).then(() => true, () => false);
+  if (taken) fail(`Something is already running on port ${PORT}. Stop it, or run with E2E_PORT set to a free port.`);
   const server = spawn('ruby', ['dev/server.rb', '--reset'], {
     cwd: ROOT,
     env: { ...process.env, PORT: String(PORT), MOCK_DB: dbFile },
@@ -302,6 +305,57 @@ async function main() {
       if (!/Monthly budget for/.test(focused)) fail(`tabbing should move to the next budget, focus is on "${focused}"`);
     });
 
+    await step('carry over what is left of a budget into next month', async () => {
+      await go(page, 'budgets');
+      await page.locator('input[aria-label="Carry over what\'s left of Groceries each month"]').check();
+      const toast = await lastToast(page);
+      if (!/What's left of Groceries at the end of December 2026 carries over/.test(toast)) fail(`toast after carry-over: ${toast}`);
+      await page.click('button[aria-label="Next month"]');
+      await expectText(page.locator('tr', { hasText: 'Groceries' }), /7 654,50 kr.*incl\. 3 654,50 kr carried over/, 'January with December\'s leftover');
+      await page.click('button[aria-label="Previous month"]');
+      await expectText(page.locator('tr', { hasText: 'Groceries' }), /3 654,50 kr/, 'December unchanged');
+    });
+
+    await step('split one purchase across two categories', async () => {
+      await go(page, 'transactions');
+      await page.keyboard.press('n');
+      await openDialog(page).waitFor();
+      await page.fill('input[aria-label=Amount]', '600');
+      await page.fill('input[name=note]', 'Clas Ohlson');
+      await page.selectOption('select[name=category]', 'shopping');
+      await openDialog(page).getByRole('button', { name: 'Split across categories' }).click();
+      await page.selectOption('select[aria-label="Category 2"]', 'personal');
+      await page.fill('input[aria-label="Amount 2"]', '150');
+      await expectText(openDialog(page).locator('.split-rest'), /450,00 kr/, 'the rest for the first category');
+      await submitDialog(page, 'Add');
+      const toast = await lastToast(page);
+      if (!/Added 600,00 kr split across 2 categories/.test(toast)) fail(`toast after splitting: ${toast}`);
+      await expectText(page.locator('.tx-row', { hasText: 'Clas Ohlson' }), /Shopping.*Split.*450,00 kr/, 'first part');
+      await expectText(page.locator('.tx-row', { hasText: 'Clas Ohlson' }), /Personal care.*Split.*150,00 kr/, 'second part');
+      // Opening either part edits the whole purchase.
+      await page.locator('.tx-row', { hasText: '150,00' }).click();
+      const total = await page.locator('input[aria-label=Amount]').inputValue();
+      if (!/^600/.test(total)) fail(`editing a split part should show the whole 600, got ${total}`);
+      await openDialog(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+    });
+
+    await step('choose your own debt payoff order', async () => {
+      await go(page, 'debts');
+      await page.click('button:has-text("Add debt")');
+      await field(page, 'Name').fill('Loan from Mum');
+      await field(page, 'Current balance').fill('5000');
+      await field(page, 'Interest rate (APR %)').fill('0');
+      await field(page, 'Minimum monthly payment').fill('500');
+      await submitDialog(page, 'Add debt');
+      await go(page, 'payoff');
+      await page.locator('.segmented label', { hasText: 'My order' }).click();
+      const order = page.locator('section.card', { hasText: 'Payoff order' }).locator('.order-list li');
+      await expectText(order.first(), /Visa card/, 'your order starts from avalanche');
+      await page.click('button[aria-label="Move Loan from Mum up"]');
+      await expectText(order.first(), /Loan from Mum/, 'moved to the top');
+      await expectText(page.locator('table'), /Your own order/, 'compared with the others');
+    });
+
     await step('lock and unlock: everything decrypts again', async () => {
       await page.waitForFunction(() => /Saved/.test(document.querySelector('.save-status')?.textContent || ''), null, { timeout: 15000 });
       await page.click('button:has-text("Lock now")');
@@ -342,7 +396,25 @@ async function main() {
       await visitEveryPage(computer);
       await visitEveryPage(phone);
       await go(phone.page, 'transactions');
-      await phone.page.screenshot({ path: join(OUT, 'phone-transactions.png'), fullPage: true });
+      // On a phone the list comes first; the month's totals fold into one line.
+      const p = phone.page;
+      if (await p.locator('.tx-glance').isVisible()) fail('the four total cards should be folded away on a phone');
+      await p.locator('.tx-glance-line > summary').waitFor();
+      const listTop = await p.locator('.tx-list').evaluate((el) => el.getBoundingClientRect().top);
+      if (listTop > 400) fail(`the list should start near the top on a phone, it starts at ${Math.round(listTop)}px`);
+      await p.screenshot({ path: join(OUT, 'phone-transactions.png'), fullPage: true });
+      await go(p, 'budgets');
+      await p.screenshot({ path: join(OUT, 'phone-budgets.png'), fullPage: true });
+      const [scrollW, clientW] = await p.evaluate(() => { const w = document.querySelector('.budgets-table').closest('.table-wrap'); return [w.scrollWidth, w.clientWidth]; });
+      if (scrollW > clientW + 1) fail(`the budgets table should fit a phone without scrolling, it is ${scrollW - clientW}px too wide`);
+      await expectText(p.locator('tr', { hasText: 'Groceries' }), /Carry over.*3 404,50 kr/, 'carry-over and what is left on a phone');
+      await go(p, 'payoff');
+      await p.screenshot({ path: join(OUT, 'phone-payoff.png'), fullPage: true });
+      await go(p, 'transactions');
+      await p.locator('.fab').click();
+      await openDialog(p).getByRole('button', { name: 'Split across categories' }).click();
+      await p.screenshot({ path: join(OUT, 'phone-split.png') });
+      await openDialog(p).getByRole('button', { name: 'Cancel', exact: true }).click();
     });
 
     if (problems.length) fail(`script errors:\n  ${problems.join('\n  ')}`);

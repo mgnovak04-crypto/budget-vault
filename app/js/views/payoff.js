@@ -1,13 +1,14 @@
-import { h, moneyInput, segmented, toast } from '../dom.js';
+import { h, icon, moneyInput, segmented, toast } from '../dom.js';
 import { money, moneyCompact, parseMoney, centsToInput, monthLabel, monthName, durationLabel } from '../format.js';
 import { comparePayoff, extraScenarios, debtStats, monthOf, addMonths, monthSummary } from '../finance.js';
 import { lineChart, legend } from '../charts.js';
 import { card, callout, empty, DISCLAIMER } from './common.js';
 
-const NAMES = { avalanche: 'Avalanche', snowball: 'Snowball', minimum: 'Minimum payments only' };
+const NAMES = { avalanche: 'Avalanche', snowball: 'Snowball', custom: 'Your own order', minimum: 'Minimum payments only' };
 const DESCRIPTIONS = {
   avalanche: 'Highest interest rate first - saves the most money.',
   snowball: 'Smallest balance first - quick wins keep you motivated.',
+  custom: 'The order you choose, like a loan from family first.',
   minimum: 'Only the minimums, no extra.',
 };
 
@@ -33,7 +34,8 @@ export function payoffView(ctx) {
   }
 
   const { extra } = data.settings.payoff;
-  const cmp = comparePayoff(data.debts, extra);
+  const { order } = data.settings.payoff;
+  const cmp = comparePayoff(data.debts, extra, order);
   const strategy = data.settings.payoff.strategy;
   const chosen = cmp[strategy];
   const stats = debtStats(data.debts);
@@ -64,8 +66,12 @@ export function payoffView(ctx) {
           extraInput),
         h('div', { class: 'stack-sm', style: { flex: '1 1 260px' } },
           h('span', { class: 'field-label' }, 'Strategy'),
-          segmented('strategy', [['avalanche', 'Avalanche'], ['snowball', 'Snowball']], strategy,
-            (v) => ctx.update((d) => { d.settings.payoff.strategy = v; })))),
+          segmented('strategy', [['avalanche', 'Avalanche'], ['snowball', 'Snowball'], ['custom', 'My order']], strategy,
+            (v) => ctx.update((d) => {
+              // Your own order starts from the plan you were looking at.
+              if (v === 'custom' && !d.settings.payoff.order.length) d.settings.payoff.order = [...cmp[strategy].order];
+              d.settings.payoff.strategy = v;
+            })))),
       suggestion > 0 && suggestion !== extra ? h('p', { class: 'small muted' },
         `Recently you've had about ${money(leftover, { whole: true })} left over each month. `,
         h('button', { type: 'button', class: 'link-btn', onclick: () => applyExtra(extra + suggestion) }, `Add ${money(suggestion, { whole: true })} of it to debt`),
@@ -99,7 +105,7 @@ export function payoffView(ctx) {
   }
 
   // ---- Comparison table ----
-  const strategies = ['avalanche', 'snowball', 'minimum'];
+  const strategies = ['avalanche', 'snowball', ...(strategy === 'custom' ? ['custom'] : []), 'minimum'];
   const compare = card('Compare strategies', 'Same total payment each month; what differs is which debt gets the extra.',
     h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', 'Strategy'), h('th', 'Debt-free by'), h('th', 'Time'), h('th', { class: 'r' }, 'Total interest'), h('th', { class: 'r' }, 'Saved vs. minimums'))),
@@ -119,11 +125,12 @@ export function payoffView(ctx) {
       })))));
 
   // ---- Chart: total balance over time ----
-  const horizon = Math.max(cmp.avalanche.months, cmp.snowball.months);
+  const horizon = Math.max(cmp.avalanche.months, cmp.snowball.months, strategy === 'custom' ? cmp.custom.months : 0);
   const minLength = cmp.minimum.feasible ? Math.min(cmp.minimum.timeline.length, horizon * 2 + 1) : horizon * 2 + 1;
   const series = [
     { name: 'Avalanche', cls: 'l1', values: cmp.avalanche.timeline.map((p) => p.balance) },
     { name: 'Snowball', cls: 'l2', values: cmp.snowball.timeline.map((p) => p.balance) },
+    ...(strategy === 'custom' ? [{ name: 'Your order', cls: 'l3', values: cmp.custom.timeline.map((p) => p.balance) }] : []),
     { name: 'Minimums only', cls: 'l-context', values: cmp.minimum.timeline.slice(0, minLength).map((p) => p.balance) },
   ];
   const chartCard = card('Total debt over time', cmp.minimum.feasible && cmp.minimum.months > minLength - 1
@@ -142,8 +149,36 @@ export function payoffView(ctx) {
 
   // ---- Payoff order ----
   const budget = stats.totalMinimum + extra;
-  const orderCard = card(`Payoff order · ${NAMES[strategy]}`, 'When a debt is paid off, its payment rolls into the next one.',
-    chosen.feasible
+  const move = (id, by) => ctx.update((d) => {
+    const list = [...chosen.order];
+    const from = list.indexOf(id);
+    const to = from + by;
+    if (from < 0 || to < 0 || to >= list.length) return;
+    [list[from], list[to]] = [list[to], list[from]];
+    // Keep paid-off debts' places too, in case a balance comes back.
+    d.settings.payoff.order = [...list, ...d.settings.payoff.order.filter((x) => !list.includes(x))];
+  });
+  const paidOffBy = Object.fromEntries(chosen.payoffs.map((p) => [p.id, p.month]));
+  const customOrder = () => h('ol', { class: 'step-list order-list' }, chosen.order.map((id, i) => {
+    const debt = data.debts.find((d) => d.id === id);
+    return h('li', {}, h('div', { class: 'row between order-row' },
+      h('div', { class: 'grow' },
+        h('div', { class: 'strong' }, debt.name, chosen.feasible && paidOffBy[id] ? ` - paid off by ${free(paidOffBy[id])}` : ''),
+        h('div', { class: 'small muted' }, `${debt.apr}% APR, ${money(debt.balance)} today.`)),
+      h('div', { class: 'row order-buttons' },
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${debt.name} up`, disabled: i === 0, onclick: () => move(id, -1) }, icon('chevron-up')),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Move ${debt.name} down`, disabled: i === chosen.order.length - 1, onclick: () => move(id, 1) }, icon('chevron-down')))));
+  }));
+  const orderCard = card(`Payoff order · ${NAMES[strategy]}`, strategy === 'custom'
+    ? 'Extra money goes to the top debt first. Use the arrows to change the order. When a debt is paid off, its payment rolls into the next one.'
+    : 'When a debt is paid off, its payment rolls into the next one.',
+    strategy === 'custom' ? [
+      customOrder(),
+      chosen.feasible && cmp.avalanche.feasible && chosen.totalInterest > cmp.avalanche.totalInterest
+        ? h('p', { class: 'small muted' }, `This order costs ${money(chosen.totalInterest - cmp.avalanche.totalInterest)} more in interest than avalanche. That can be worth it for the debts that matter most to you.`)
+        : null,
+      chosen.feasible ? null : h('p', { class: 'muted' }, 'Increase your monthly payment to pay these off.'),
+    ] : chosen.feasible
       ? h('ol', { class: 'step-list' }, chosen.payoffs.map((p, i) => {
         const debt = data.debts.find((d) => d.id === p.id);
         return h('li', {}, h('div', {},
@@ -155,9 +190,9 @@ export function payoffView(ctx) {
       : h('p', { class: 'muted' }, 'Increase your monthly payment to see a payoff order.'));
 
   // ---- What if I paid more? ----
-  const scenarios = extraScenarios(data.debts, strategy, extra);
+  const scenarios = extraScenarios(data.debts, strategy, extra, undefined, order);
   const base = scenarios[0];
-  const whatIf = card('What if you paid more?', `Using the ${NAMES[strategy].toLowerCase()} strategy.`,
+  const whatIf = card('What if you paid more?', strategy === 'custom' ? 'Using your own order.' : `Using the ${NAMES[strategy].toLowerCase()} strategy.`,
     h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', 'Extra per month'), h('th', 'Debt-free by'), h('th', { class: 'r' }, 'Months sooner'), h('th', { class: 'r' }, 'Interest saved'), h('th', ''))),
       h('tbody', {}, scenarios.map((sc) => h('tr', {},

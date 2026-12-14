@@ -5,7 +5,7 @@ import {
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
   payDates, payPeriod, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
-  scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay,
+  scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay, budgetRows, carriedInto,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
 
@@ -550,4 +550,51 @@ test('bills can be paid ahead: next month\'s show up within a month', () => {
   // A yearly bill due next month is paid for next month.
   const yearly = mbill('insurance', 6000_00, 5, { frequency: 'yearly', dueMonth: 1 });
   assert.equal(billMonthToPay(yearly, '2026-12-14'), '2027-01');
+});
+
+test('carry-over moves what is left (or overspent) of a budget into the next months', () => {
+  const data = createEmptyData();
+  data.budgets = { groceries: 4000_00, dining: 1000_00 };
+  data.rollover = { groceries: '2026-10' };
+  data.transactions = [
+    tx('2026-09-05', 9999_00), // before carry-over started: ignored
+    tx('2026-10-05', 3000_00), // 1000 left
+    tx('2026-11-05', 4500_00), // 500 over
+    tx('2026-12-05', 1000_00),
+    tx('2026-11-06', 100_00, 'dining'),
+  ];
+  const row = (key, id) => budgetRows(data, key, '2026-12-14').find((r) => r.category.id === id);
+  assert.equal(row('2026-10', 'groceries').carried, 0, 'nothing carried into the first month');
+  assert.equal(row('2026-11', 'groceries').carried, 1000_00);
+  const dec = row('2026-12', 'groceries');
+  assert.equal(dec.carried, 500_00, '1000 left in October, 500 overspent in November');
+  assert.equal(dec.available, 4500_00);
+  assert.equal(dec.left, 3500_00);
+  assert.ok(dec.rollover);
+  const dining = row('2026-12', 'dining');
+  assert.equal(dining.carried, 0, 'carry-over is off for dining');
+  assert.equal(dining.left, 1000_00);
+  assert.equal(carriedInto('2026-10', 0, '2026-12', () => 0), 0, 'no budget, nothing to carry');
+  assert.equal(carriedInto('2000-01', 10_00, '2026-12', () => 0), 120 * 10_00, 'at most ten years back');
+});
+
+test('over-budget insights count what carried over', () => {
+  const data = createEmptyData();
+  data.budgets = { groceries: 1000_00 };
+  data.rollover = { groceries: '2026-11' };
+  data.transactions = [tx('2026-11-05', 1300_00), tx('2026-12-05', 1000_00)]; // 300 overspent in November
+  const notes = insights(data, '2026-12-14', { money: (c) => String(c / 100) });
+  assert.ok(notes.some((n) => n.title === 'Groceries is 300 over budget'), JSON.stringify(notes.map((n) => n.title)));
+});
+
+test('your own payoff order decides which debt gets the extra', () => {
+  const debts = [debt('big', 8000_00, 27, 200_00), debt('family', 3000_00, 0, 100_00), debt('small', 1500_00, 6, 40_00)];
+  const sim = simulatePayoff(debts, { strategy: 'custom', extra: 250_00, order: ['family'] });
+  assert.deepEqual(sim.order, ['family', 'big', 'small'], 'listed first, then the rest by interest rate');
+  assert.equal(sim.payoffs[0].id, 'family');
+  const cmp = comparePayoff(debts, 250_00, ['family', 'small', 'big']);
+  assert.deepEqual(cmp.custom.order, ['family', 'small', 'big']);
+  assert.ok(cmp.custom.totalInterest > cmp.avalanche.totalInterest, 'a 0% loan first costs more interest');
+  const rows = extraScenarios(debts, 'custom', 250_00, [0, 100_00], ['family']);
+  assert.ok(rows[1].months <= rows[0].months);
 });

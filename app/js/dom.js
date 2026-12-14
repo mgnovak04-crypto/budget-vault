@@ -92,6 +92,8 @@ const ICONS = {
   x: 'M6 6l12 12M18 6L6 18',
   left: 'M15 18l-6-6 6-6',
   right: 'M9 6l6 6-6 6',
+  'chevron-up': 'M6 15l6-6 6 6',
+  'chevron-down': 'M6 9l6 6 6-6',
   menu: 'M4 6h16M4 12h16M4 18h16',
   check: 'M5 12l5 5L20 7',
   alert: 'M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',

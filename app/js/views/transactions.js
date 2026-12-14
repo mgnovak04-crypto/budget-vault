@@ -35,7 +35,13 @@ const DEFAULT_CATEGORIES = ['groceries', 'dining', 'transportation', 'shopping',
  */
 export function transactionDialog(ctx, existing) {
   const { data, today } = ctx;
-  const tx = existing || { type: 'expense', amount: null, date: defaultDate(ctx), categoryId: 'other', note: '' };
+  // A purchase split across categories is edited as a whole: its parts share a splitId.
+  const group = existing?.splitId ? data.transactions.filter((t) => t.splitId === existing.splitId) : existing ? [existing] : [];
+  const groupIds = new Set(group.map((t) => t.id));
+  const first = group.find((t) => t.id === existing?.id) || existing;
+  const tx = existing
+    ? { ...first, amount: group.reduce((total, t) => total + t.amount, 0) }
+    : { type: 'expense', amount: null, date: defaultDate(ctx), categoryId: 'other', note: '' };
   const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   let type = tx.type;
   let categoryChosen = Boolean(existing); // stop guessing once the user picks one
@@ -113,11 +119,64 @@ export function transactionDialog(ctx, existing) {
 
   const categoryField = h('div', { class: 'field full' },
     h('span', { class: 'field-label' }, 'Category'), chipRow, category);
+
+  // Split: the first category gets whatever the other parts leave of the total.
+  let parts = group.length > 1 ? group.filter((t) => t !== first).map((t) => ({ categoryId: t.categoryId, amount: t.amount })) : null;
+  const splitHost = h('div', { class: 'field full split' });
+  const splitToggle = h('button', { type: 'button', class: 'link-btn split-toggle' }, 'Split across categories');
+  const totalCents = () => Math.abs(parseMoney(amount.value) ?? 0);
+  const partCents = () => (parts || []).reduce((total, p) => total + (p.amount || 0), 0);
+  const restLine = h('span', { class: 'num strong' });
+  const restNote = h('p', { class: 'field-hint' });
+  const updateRest = () => {
+    const rest = totalCents() - partCents();
+    restLine.textContent = money(Math.max(0, rest));
+    restNote.textContent = rest <= 0 && totalCents() ? `The other parts add up to ${money(partCents())}, which leaves nothing for the first category.` : '';
+    restNote.classList.toggle('neg', rest <= 0 && Boolean(totalCents()));
+  };
+  const renderSplit = () => {
+    const on = Boolean(parts);
+    categoryField.hidden = on || type !== 'expense';
+    splitToggle.hidden = on || type !== 'expense' || refund.box.checked;
+    splitHost.hidden = !on || type !== 'expense';
+    if (!on) { splitHost.replaceChildren(); return; }
+    const firstSelect = select(categoryOptions(data), category.value, { 'aria-label': 'First category' });
+    firstSelect.addEventListener('change', () => { category.value = firstSelect.value; categoryChosen = true; renderChips(); });
+    const rows = parts.map((p, i) => {
+      const pick = select(categoryOptions(data), p.categoryId, { 'aria-label': `Category ${i + 2}` });
+      pick.addEventListener('change', () => { p.categoryId = pick.value; });
+      const value = moneyInput({ class: 'input input-money', 'aria-label': `Amount ${i + 2}`, value: p.amount ? centsToInput(p.amount) : '', placeholder: '0' });
+      value.addEventListener('input', () => { p.amount = Math.abs(parseMoney(value.value) ?? 0); updateRest(); });
+      return h('div', { class: 'split-row' }, pick, value,
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove category ${i + 2}`, onclick: () => {
+          parts.splice(i, 1);
+          if (!parts.length) parts = null;
+          renderSplit();
+        } }, icon('x')));
+    });
+    splitHost.replaceChildren(
+      h('span', { class: 'field-label' }, 'Split across categories'),
+      h('div', { class: 'split-row' }, firstSelect, h('span', { class: 'split-rest' }, restLine, h('span', { class: 'tiny muted' }, 'the rest')), h('span', { class: 'icon-btn-space' })),
+      ...rows,
+      restNote,
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { parts.push({ categoryId: 'other', amount: 0 }); renderSplit(); [...splitHost.querySelectorAll('.split-row .input-money')].pop()?.focus(); } }, icon('plus'), 'Add a category'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { parts = null; renderSplit(); } }, 'Don\'t split')));
+    updateRest();
+  };
+  splitToggle.addEventListener('click', () => {
+    parts = [{ categoryId: top.find((id) => id !== category.value) || 'other', amount: 0 }];
+    renderSplit();
+    splitHost.querySelector('.input-money')?.focus();
+  });
+  amount.addEventListener('input', updateRest);
+  refund.box.addEventListener('change', () => { if (refund.box.checked) parts = null; renderSplit(); });
   const incomeHint = h('p', { class: 'field-hint' },
     'Use this for one-off income like a gift, side job or tax refund. Your regular paycheck is already counted from Bills & income.');
   const sync = () => {
     categoryField.hidden = type !== 'expense';
     refund.el.hidden = type !== 'expense';
+    renderSplit();
     incomeHint.hidden = type !== 'income';
     if (pickRow) pickRow.hidden = type !== 'expense';
     checkPayment();
@@ -130,6 +189,8 @@ export function transactionDialog(ctx, existing) {
     h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'What for'), note, pickRow),
     paymentHint,
     categoryField,
+    splitToggle,
+    splitHost,
     h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'Date'), h('div', { class: 'row date-row' }, dateChips, date)),
     refund.el,
     incomeHint,
@@ -139,12 +200,12 @@ export function transactionDialog(ctx, existing) {
         type: 'button',
         class: 'btn btn-danger left',
         onclick: () => {
-          const kept = { ...existing };
-          ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.id !== existing.id); });
+          const kept = group.map((t) => ({ ...t }));
+          ctx.update((d) => { d.transactions = d.transactions.filter((t) => !groupIds.has(t.id)); });
           dlg.close();
           toast('Transaction deleted.', 'info', 0, {
             label: 'Undo',
-            run: () => ctx.update((d) => { if (!d.transactions.some((t) => t.id === kept.id)) d.transactions.push(kept); }),
+            run: () => ctx.update((d) => { for (const t of kept) if (!d.transactions.some((x) => x.id === t.id)) d.transactions.push(t); }),
           });
         },
       }, icon('trash'), 'Delete') : null,
@@ -162,15 +223,41 @@ export function transactionDialog(ctx, existing) {
       error.textContent = 'Choose a date.';
       return;
     }
+    const splitting = type === 'expense' && parts && parts.length > 0;
+    if (splitting) {
+      const rest = cents - partCents();
+      if (parts.some((p) => !p.amount)) {
+        error.textContent = 'Enter an amount for every category, or remove the ones you don\'t need.';
+        return;
+      }
+      if (rest <= 0) {
+        error.textContent = 'The parts add up to the whole amount or more. Make the total bigger or the parts smaller.';
+        return;
+      }
+    }
     const record = {
       id: existing?.id || uid(),
       date: date.value,
       type,
-      amount: type === 'expense' && refund.box.checked ? -cents : cents,
+      amount: type === 'expense' && refund.box.checked ? -cents : splitting ? cents - partCents() : cents,
       categoryId: type === 'income' ? 'income' : category.value,
       note: note.value.trim().slice(0, 140),
     };
+    // A split (or a split being undone) replaces the whole group at once.
+    const wasSplit = group.length > 1;
+    let records = [record];
+    if (splitting) {
+      const spareIds = group.filter((t) => t.id !== record.id).map((t) => t.id);
+      const splitId = existing?.splitId || uid();
+      record.splitId = splitId;
+      records = [record, ...parts.map((p) => ({ ...record, id: spareIds.shift() || uid(), amount: p.amount, categoryId: p.categoryId }))];
+    }
     ctx.update((d) => {
+      if (splitting || wasSplit) {
+        d.transactions = d.transactions.filter((t) => !groupIds.has(t.id) && t.id !== record.id);
+        d.transactions.push(...records);
+        return;
+      }
       const index = d.transactions.findIndex((t) => t.id === record.id);
       if (index >= 0) d.transactions[index] = applyEdits(d.transactions[index], before, record);
       else d.transactions.push(record);
@@ -178,6 +265,11 @@ export function transactionDialog(ctx, existing) {
     dlg.close();
     if (existing) {
       toast('Transaction saved.');
+    } else if (splitting) {
+      toast(`Added ${money(cents)} split across ${records.length} categories.`, 'info', 0, {
+        label: 'Undo',
+        run: () => ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.splitId !== record.splitId); }),
+      });
     } else {
       const what = type === 'income' ? 'one-off income' : categoryName(ctx.data, record.categoryId);
       toast(`Added ${money(record.amount)} · ${what}.`, 'info', 0, {
@@ -283,25 +375,34 @@ export function transactionsView(ctx) {
 
   // The month at a glance: every way money left (or came in) this month.
   const totals = activityTotals(moneyActivity(data, monthRange(month)));
-  const glance = h('div', { class: 'kpis kpis-compact' },
+  const glanceStats = () => h('div', { class: 'kpis kpis-compact' },
     stat('Spent', money(totals.spent), 'Day-to-day spending'),
     stat('Bills paid', money(totals.bills), 'Marked paid'),
     stat('Debt payments', money(totals.debt), 'Recorded'),
     stat('Saved', money(totals.saved), 'Moved to goals'));
+  // On a phone the totals fold into one line (tap to open), so the list comes first.
+  const glance = h('div', { class: 'tx-glance' }, glanceStats());
+  const glanceLine = h('details', { class: 'tx-glance-line' },
+    h('summary', {},
+      h('span', { class: 'strong' }, `Spent ${money(totals.spent, { whole: true })}`),
+      [['Bills', totals.bills], ['Debt', totals.debt], ['Saved', totals.saved]]
+        .filter(([, v]) => v).map(([label, v]) => ` · ${label} ${money(v, { whole: true })}`)),
+    glanceStats());
 
   renderList();
-  return h('div', { class: 'stack-lg' },
+  return h('div', { class: 'stack-lg tx-page' },
     glance,
-    h('div', { class: 'row between' },
-      h('p', { class: 'small muted', style: { maxWidth: '46ch' } }, 'Spending, one-off income, bills you\'ve marked paid, debt payments and savings, all in one place.'),
+    h('div', { class: 'row between tx-actions' },
+      h('p', { class: 'small muted tx-intro', style: { maxWidth: '46ch' } }, 'Spending, one-off income, bills you\'ve marked paid, debt payments and savings, all in one place.'),
+      glanceLine,
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn', onclick: () => importDialog(ctx) }, icon('upload'), 'Import CSV'),
         h('button', { type: 'button', class: 'btn', onclick: () => exportActivity(data) }, icon('download'), 'Export'),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: () => transactionDialog(ctx) }, icon('plus'), 'Add'))),
-    month === monthOf(ctx.today) ? stillToPay(ctx) : null,
-    card(null, null,
+    month === monthOf(ctx.today) ? h('div', { class: 'tx-due' }, stillToPay(ctx)) : null,
+    h('div', { class: 'tx-list' }, card(null, null,
       h('div', { class: 'toolbar' }, search, typeFilter, categoryFilter, scopeFilter),
-      listHost));
+      listHost)));
 }
 
 function exportActivity(data) {

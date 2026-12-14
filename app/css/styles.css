@@ -1091,3 +1091,50 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
   .shell { display: block; }
   .card { break-inside: avoid; }
 }
+
+/* ---------- Transactions on a phone: the list first ---------- */
+.tx-glance-line { display: none; }
+@media (max-width: 640px) {
+  .tx-glance, .tx-intro { display: none; }
+  .tx-actions { flex-direction: column; align-items: stretch; gap: 10px; }
+  .tx-glance-line { display: block; }
+  .tx-glance-line > summary {
+    cursor: pointer; list-style: none; padding: 10px 14px;
+    border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+    font-size: 0.9rem;
+  }
+  .tx-glance-line > summary::-webkit-details-marker { display: none; }
+  .tx-glance-line > summary::after { content: ' ▾'; color: var(--muted); }
+  .tx-glance-line[open] > summary::after { content: ' ▴'; }
+  .tx-glance-line > .kpis { margin-top: 10px; }
+  .tx-actions > .row .btn { flex: 1 1 0; justify-content: center; }
+  .tx-actions > .row .btn-primary { display: none; } /* the + button does this on a phone */
+  .tx-page .tx-list { order: 2; }
+  .tx-page .tx-due { order: 3; }
+}
+
+/* ---------- Splitting a purchase ---------- */
+.split-toggle { align-self: flex-start; font-size: 0.9rem; }
+.split { display: flex; flex-direction: column; gap: 8px; }
+.split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9rem) 34px; gap: 8px; align-items: center; }
+.split-rest { display: flex; flex-direction: column; align-items: flex-end; padding-right: 10px; line-height: 1.2; }
+.icon-btn-space { width: 34px; }
+@media (pointer: coarse) {
+  .split-row { grid-template-columns: minmax(0, 1fr) minmax(0, 8rem) 44px; }
+  .icon-btn-space { width: 44px; }
+}
+
+/* ---------- Budgets: carry-over, payoff order ---------- */
+.check-sm { font-size: 0.8rem; color: var(--ink-2); margin-top: 4px; }
+.order-row { flex: 1; gap: 8px; align-items: center; flex-wrap: nowrap; }
+.order-buttons { gap: 2px; flex: none; }
+.icon-btn:disabled { opacity: 0.35; cursor: default; background: transparent; }
+/* Budgets on a phone: category, budget, spent and left fit without scrolling sideways. */
+@media (max-width: 640px) {
+  .budgets-table .hide-phone { display: none; }
+  .budgets-table .input-inline { width: 5rem; }
+  .budgets-table td.r { white-space: normal; }
+  .budgets-table td:first-child { min-width: 0; }
+  .budgets-table .badge { display: none; }
+  .budgets-table td, .budgets-table th { padding-left: 6px; padding-right: 6px; }
+}

@@ -41,6 +41,7 @@ function badges(data, entry) {
   if (entry.kind === 'expense') {
     out.push(h('span', { class: 'badge' }, categoryName(data, entry.categoryId)));
     if (entry.amount < 0) out.push(h('span', { class: 'badge badge-accent' }, 'Refund'));
+    if (entry.split) out.push(h('span', { class: 'badge' }, 'Split'));
   } else if (entry.kind === 'income') {
     out.push(h('span', { class: 'badge badge-good' }, 'Income'));
   } else if (entry.kind === 'bill') {
