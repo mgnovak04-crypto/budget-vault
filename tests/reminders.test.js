@@ -74,3 +74,14 @@ test('reminder devices in the vault are validated', () => {
   });
   assert.deepEqual(data.reminderDevices, [{ id: '11111111-1111-4111-8111-111111111111', key: 'A'.repeat(43), name: 'iPhone', added: '2026-12-14' }]);
 });
+
+test('SQL regexes stay within PostgreSQL limits (at most 255 repeats)', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const dir = new URL('../supabase/', import.meta.url);
+  for (const name of (await readdir(dir)).filter((n) => n.endsWith('.sql'))) {
+    const sql = await readFile(new URL(name, dir), 'utf8');
+    for (const [, lo, hi] of sql.matchAll(/\{(\d+)(?:,(\d+))?\}/g)) {
+      assert.ok(Number(hi ?? lo) <= 255, `${name}: regex repeat {${lo},${hi}} is over PostgreSQL's limit of 255`);
+    }
+  }
+});
