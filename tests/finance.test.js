@@ -5,7 +5,7 @@ import {
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
   payDates, payPeriod, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
-  scheduledPayments,
+  scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
 
@@ -510,4 +510,44 @@ test('scheduled payments list each bill once a month and debts with a minimum', 
   const due = scheduledPayments(data, '2026-12');
   assert.deepEqual(due.map((p) => `${p.date} ${p.id} ${p.paid}`), ['2026-12-01 rent true', '2026-12-05 gym false', '2026-12-31 card false']);
   assert.equal(due[1].amount, 600_00, 'both halves of a twice-a-month bill');
+});
+
+test('quick add suggests the places and categories you use most lately', () => {
+  const t = (date, amount, note, categoryId = 'groceries') => ({ id: `${date}${note}${amount}`, date, amount, note, categoryId, type: 'expense' });
+  const transactions = [
+    t('2026-12-01', 300_00, 'REMA 1000 Grünerløkka'), t('2026-12-08', 280_00, 'Rema 1000 Torshov'), t('2026-12-12', 90_00, 'REMA 1000 Grünerløkka'),
+    t('2026-12-03', 89_00, 'Espresso House', 'dining'), t('2026-12-10', 89_00, 'Espresso House', 'dining'),
+    t('2026-12-05', 1200_00, 'Elkjøp', 'shopping'),
+    t('2026-05-01', 50_00, 'Old shop', 'shopping'), // too long ago
+    t('2026-12-06', -100_00, 'Refund', 'shopping'), // refunds aren't suggested
+    { id: 'i', date: '2026-12-02', amount: 500_00, note: 'Gift', categoryId: 'income', type: 'income' },
+  ];
+  assert.deepEqual(frequentMerchants(transactions, '2026-12-14'), [
+    { note: 'REMA 1000 Grünerløkka', categoryId: 'groceries', count: 3 },
+    { note: 'Espresso House', categoryId: 'dining', count: 2 },
+    { note: 'Elkjøp', categoryId: 'shopping', count: 1 },
+  ]);
+  assert.deepEqual(frequentCategories(transactions, '2026-12-14'), ['groceries', 'dining', 'shopping']);
+});
+
+test('bills can be paid ahead: next month\'s show up within a month', () => {
+  const data = createEmptyData();
+  data.bills.push(
+    mbill('rent', 12000_00, 1, { paid: { '2026-12': true } }),
+    mbill('power', 1500_00, 20),
+    mbill('phone', 399_00, 18, { paid: { '2026-12': true, '2027-01': true } }),
+  );
+  data.debts.push(debt('card', 5000_00, 20, 500_00, { dueDay: 10 }));
+  const soon = toPaySoon(data, '2026-12-14');
+  assert.deepEqual(soon.map((p) => `${p.id} ${p.date} for ${p.month}`), [
+    'card 2026-12-10 for 2026-12', // this month's, not paid yet
+    'power 2026-12-20 for 2026-12',
+    'rent 2027-01-01 for 2027-01', // December's is paid: January's can be paid ahead
+  ]); // January's power bill (the 20th) is more than a month away
+  assert.equal(billMonthToPay(data.bills[0], '2026-12-14'), '2027-01');
+  assert.equal(billMonthToPay(data.bills[1], '2026-12-14'), '2026-12');
+  assert.equal(billMonthToPay(data.bills[2], '2026-12-14'), null, 'paid for both months');
+  // A yearly bill due next month is paid for next month.
+  const yearly = mbill('insurance', 6000_00, 5, { frequency: 'yearly', dueMonth: 1 });
+  assert.equal(billMonthToPay(yearly, '2026-12-14'), '2027-01');
 });

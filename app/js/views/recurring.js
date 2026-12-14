@@ -1,14 +1,15 @@
-import { h, icon, modal, field, input, moneyInput, select, checkbox, errorText, toast } from '../dom.js';
-import { money, parseMoney, centsToInput, dateLabel } from '../format.js';
+import { h, icon, modal, field, input, moneyInput, select, checkbox, errorText, toast, downloadFile } from '../dom.js';
+import { money, parseMoney, centsToInput, dateLabel, monthName } from '../format.js';
 import {
   toMonthly, recurringIncome, fixedBills, monthOf, detectRecurringCharges, payDates, hasPaySchedule, addDays,
-  twiceMonthlyDays, billPayment,
+  twiceMonthlyDays, billPayment, addMonths,
 } from '../finance.js';
 import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import {
   cardWithActions, stat, empty, addButton, iconButton, FREQUENCY_OPTIONS, frequencyLabel, DAY_OPTIONS,
-  MONTH_OPTIONS, ordinal,
+  MONTH_OPTIONS, ordinal, learnedTexts,
 } from './common.js';
+import { calendarEntries, calendarFile } from '../calendar.js';
 import { markBillPaid, markBillUnpaid } from './activity.js';
 
 const PAYDAY_OPTIONS = [['0', 'Not set'], ...DAY_OPTIONS.map(([v, label]) => [v, v === '31' ? '31st (or the last day)' : label])];
@@ -115,6 +116,7 @@ function billDialog(ctx, existing, preset = {}) {
   const dueMonth = select(MONTH_OPTIONS, String(item.dueMonth));
   const category = select(categoryOptions(ctx.data), item.categoryId);
   const autopay = checkbox('Paid automatically (autopay)', item.autopay);
+  const aliases = [...(item.aliases || [])];
   const dueDayField = field('Due day', dueDay);
   const dueMonthField = field('Due in', dueMonth, 'For quarterly bills, the first month it is due.');
   const preview = h('p', { class: 'field-hint' });
@@ -140,6 +142,7 @@ function billDialog(ctx, existing, preset = {}) {
       field('Category', category)),
     preview,
     autopay.el,
+    learnedTexts(aliases),
     error,
     h('div', { class: 'modal-actions' },
       existing ? h('button', {
@@ -168,6 +171,7 @@ function billDialog(ctx, existing, preset = {}) {
       autopay: autopay.box.checked,
       paid: existing?.paid || {},
       payments: existing?.payments || [],
+      aliases,
     };
     ctx.update((d) => {
       const i = d.bills.findIndex((x) => x.id === record.id);
@@ -193,6 +197,7 @@ export function recurringView(ctx) {
   const income = recurringIncome(data);
   const bills = fixedBills(data);
   const key = monthOf(today);
+  const nextKey = addMonths(key, 1); // a bill paid ahead for next month shows here too
 
   const incomeCard = cardWithActions('Income', 'Regular take-home pay. One-off income goes in Transactions.',
     addButton('Add income', () => incomeDialog(ctx), false),
@@ -236,20 +241,39 @@ export function recurringView(ctx) {
             h('td', { class: 'r' }, money(b.amount)),
             h('td', { class: 'r strong' }, money(toMonthly(b.amount, b.frequency))),
             h('td', {}, h('label', { class: 'paid-cell', onclick: (e) => e.stopPropagation() }, paidBox,
-              payment && payment.amount !== b.amount && b.frequency === 'monthly' ? h('span', { class: 'small muted' }, money(payment.amount)) : null)),
+              payment && payment.amount !== b.amount && b.frequency === 'monthly' ? h('span', { class: 'small muted' }, money(payment.amount)) : null,
+              b.paid[nextKey] ? h('span', { class: 'badge badge-good' }, `${monthName(nextKey)} paid`) : null)),
             h('td', { class: 'actions' }, iconButton('edit', `Edit ${b.name}`, (e) => { e.stopPropagation(); billDialog(ctx, b); })));
         })),
         h('tfoot', {}, h('tr', {}, h('td', { colspan: 4 }, 'Total per month'), h('td', { class: 'r' }, money(bills)), h('td', { colspan: 2 }, '')))))
       : empty('Add the bills that cost the same every month (or every year).', 'Add bill', () => billDialog(ctx)));
 
+  const reminders = data.bills.length || data.incomes.some(hasPaySchedule)
+    ? h('div', { class: 'row between' },
+      h('p', { class: 'small muted', style: { maxWidth: '52ch' } }, 'Put your bills, debt payments and paydays in your phone\'s calendar, with a reminder the day before each bill.'),
+      h('button', { type: 'button', class: 'btn', onclick: () => exportCalendar(ctx) }, icon('calendar'), 'Add to calendar'))
+    : null;
   return h('div', { class: 'stack-lg' },
     h('div', { class: 'kpis' },
       stat('Monthly income', money(income), 'After taxes'),
       stat('Fixed bills', money(bills), income ? `${Math.round((bills / income) * 100)}% of income` : 'Per month, on average'),
       stat('Left for everything else', money(income - bills), 'Debt, savings and day-to-day spending', income - bills < 0 ? 'neg' : '')),
+    reminders,
     incomeCard,
     billsCard,
     subscriptionsCard(ctx));
+}
+
+/** Downloads bills, debt payments and paydays as a calendar file (opening it adds them). */
+function exportCalendar(ctx) {
+  const entries = calendarEntries(ctx.data, ctx.today, { money: (cents) => money(cents, { whole: true }) });
+  if (!entries.length) {
+    toast('Add a bill with a due day, or your payday, first.');
+    return;
+  }
+  const stamp = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`;
+  downloadFile('budget-vault-bills.ics', calendarFile(entries, stamp), 'text/calendar');
+  toast('Open the file to add it to your calendar. It isn\'t encrypted: your calendar will hold these names and amounts.', 'info', 7000);
 }
 
 /** Subscriptions you know about, plus repeating charges spotted in your transactions. */

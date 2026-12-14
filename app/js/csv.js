@@ -184,84 +184,8 @@ export function categoryHistory(transactions) {
   return map;
 }
 
-/**
- * Turns parsed CSV rows into proposed transactions.
- *   mapping: { date, description, amount, debit, credit, dateFormat, signMode, hasHeader }
- *   signMode: 'negative-is-spending' (bank accounts) or 'positive-is-spending' (credit cards)
- * Rows that look like duplicates, transfers, your fixed bills or debt payments are
- * proposed but unchecked, so nothing gets counted twice by accident.
- */
-export function buildImport(rows, mapping, data) {
-  const body = mapping.hasHeader ? rows.slice(1) : rows;
-  const categoryIds = new Set(data.categories.map((c) => c.id));
-  const history = categoryHistory(data.transactions);
-  const existing = new Set(data.transactions.map((t) => `${t.date}|${t.amount}|${t.type}|${merchantKey(t.note)}`));
-  const billMatchers = data.bills.map((b) => ({ name: merchantKey(b.name), amount: b.amount, label: b.name }));
-  const debtMatchers = data.debts.map((d) => ({ name: merchantKey(d.name), label: d.name }));
-  const out = [];
-
-  body.forEach((row, index) => {
-    const date = parseDate(row[mapping.date], mapping.dateFormat);
-    const description = String(row[mapping.description] ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
-    let signed = null; // positive = money in, negative = money out
-    if (mapping.amount >= 0) {
-      const v = parseMoney(row[mapping.amount]);
-      if (v !== null) signed = mapping.signMode === 'positive-is-spending' ? -v : v;
-    } else {
-      const debit = parseMoney(row[mapping.debit]);
-      const credit = parseMoney(row[mapping.credit]);
-      if (debit || credit) signed = (credit ? Math.abs(credit) : 0) - (debit ? Math.abs(debit) : 0);
-    }
-    if (!date || signed === null || signed === 0) {
-      out.push({ index, valid: false, raw: row, reason: !date ? "Couldn't read the date" : "Couldn't read the amount" });
-      return;
-    }
-    const type = signed < 0 ? 'expense' : 'income';
-    const amount = Math.abs(signed);
-    const key = merchantKey(description);
-    const lower = description.toLowerCase();
-    let include = true;
-    let reason = '';
-    if (existing.has(`${date}|${amount}|${type}|${key}`)) {
-      include = false;
-      reason = 'Already in your transactions';
-    } else if (/transfer|xfer|zelle to|payment thank you|autopay payment|online payment|credit card payment|card payment|overf[øo]r|överför|egne kontoer/.test(lower)) {
-      // "Overføring" / "overført" (Norwegian and Danish) and "överföring" (Swedish) mean transfer.
-      include = false;
-      reason = 'Looks like a transfer or card payment';
-    } else if (type === 'income') {
-      include = false;
-      reason = data.incomes.length
-        ? 'Income: your regular pay is already counted under Bills & income'
-        : 'Income: add your regular pay under Bills & income, or tick this to count it as one-off income';
-    } else {
-      const nameMatch = (name) => name && key && (key.includes(name) || name.includes(key));
-      // Exact-amount matches only count for larger bills (rent, insurance), where
-      // a coincidence is unlikely.
-      const bill = billMatchers.find((b) => nameMatch(b.name) || (b.amount >= 50_00 && b.amount === amount));
-      const debt = debtMatchers.find((d) => nameMatch(d.name));
-      if (bill) {
-        include = false;
-        reason = `Matches your fixed bill "${bill.label}" (already counted)`;
-      } else if (debt) {
-        include = false;
-        reason = `Looks like a payment to "${debt.label}" (record it on the Debts page)`;
-      }
-    }
-    out.push({
-      index,
-      valid: true,
-      include,
-      reason,
-      date,
-      type,
-      amount,
-      note: description,
-      categoryId: type === 'income' ? 'income' : guessCategory(description, history, categoryIds),
-    });
-  });
-  return out;
-}
+// Turning rows into proposed entries (and matching bills, debts and savings) is in
+// bankimport.js.
 
 // ---------- Export ----------
 

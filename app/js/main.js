@@ -14,7 +14,7 @@ import { createDeviceStore } from './device.js';
 import { enableOffline } from './offline.js';
 import * as auth from './views/auth.js';
 import { dashboardView } from './views/dashboard.js';
-import { transactionsView } from './views/transactions.js';
+import { transactionsView, transactionDialog } from './views/transactions.js';
 import { recurringView } from './views/recurring.js';
 import { budgetsView } from './views/budgets.js';
 import { debtsView } from './views/debts.js';
@@ -372,7 +372,9 @@ function buildShell() {
       config.dev ? h('div', { class: 'callout warning dev-callout' },
         icon('info'), h('div', h('strong', 'Local demo mode'), 'Data is stored by the local test server on this computer, and sign-in codes are shown on screen instead of emailed.')) : null,
       page),
-    h('nav', { class: 'tabbar', 'aria-label': 'Shortcuts' }, tabLinks, more));
+    h('nav', { class: 'tabbar', 'aria-label': 'Shortcuts' }, tabLinks, more),
+    // On phones: add an expense from any page, one thumb-tap away.
+    h('button', { type: 'button', class: 'fab', 'aria-label': 'Add expense', title: 'Add expense', onclick: () => transactionDialog(context()) }, icon('plus')));
   state.els = { shell, title, monthSwitch, status, badge, page, links: [...links, ...tabLinks], more };
   root.replaceChildren(shell);
 }
@@ -575,12 +577,22 @@ window.addEventListener('pageshow', (e) => {
 document.addEventListener('modal-closed', () => setTimeout(editingMayHaveEnded, 0));
 document.addEventListener('focusout', () => setTimeout(editingMayHaveEnded, 0));
 window.addEventListener('beforeunload', (e) => {
-  if (state.vault?.hasUnsaved) {
+  // Changes kept (encrypted) on this device upload next time, so leaving is safe then.
+  if (state.vault?.unsavedAtRisk) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
 window.addEventListener('hashchange', () => render());
+// On a keyboard, N (or +) adds a transaction from any page.
+document.addEventListener('keydown', (e) => {
+  if (!state.vault || !state.els || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ((e.key !== 'n' && e.key !== 'N' && e.key !== '+') || isEditing()) return;
+  const el = document.activeElement;
+  if (el && el.matches('input, select, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  transactionDialog(context());
+});
 
 function checkIdle() {
   if (!state.vault) return;

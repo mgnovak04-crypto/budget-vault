@@ -530,6 +530,32 @@ export function scheduledPayments(data, key) {
   return out;
 }
 
+/**
+ * What to pay soon: this month's unpaid bills and debt payments (including any past
+ * their due date), and bills due within `days` that belong to next month, so a bill
+ * can be paid - and ticked off - ahead of time. Each item says which month it is for.
+ * (A debt payment counts in the month it's made, so debts are this month's only.)
+ */
+export function toPaySoon(data, todayIso, days = 31) {
+  const key = monthOf(todayIso);
+  const until = addDays(todayIso, days);
+  const now = scheduledPayments(data, key).filter((p) => !p.paid).map((p) => ({ ...p, month: key }));
+  const next = addMonths(key, 1);
+  const ahead = scheduledPayments(data, next)
+    .filter((p) => p.kind === 'bill' && !p.paid && p.date <= until)
+    .map((p) => ({ ...p, month: next }));
+  return [...now, ...ahead];
+}
+
+/** The month a bill would be paid for now: this month's if it isn't paid yet, otherwise next month's (paying ahead). */
+export function billMonthToPay(bill, todayIso) {
+  const key = monthOf(todayIso);
+  const next = addMonths(key, 1);
+  const dueNow = billDueDate(bill, key) || !billDueDate(bill, next);
+  if (dueNow && !bill.paid[key]) return key;
+  return bill.paid[next] ? null : next;
+}
+
 // ---------- Paydays ----------
 
 function dayNumber(iso) {
@@ -688,6 +714,40 @@ export function activityTotals(list) {
     else totals.saved += a.amount;
   }
   return totals;
+}
+
+// ---------- Quick add ----------
+
+/**
+ * Places you buy from most often lately (newest wording and category of each), for
+ * one-tap suggestions when adding an expense.
+ */
+export function frequentMerchants(transactions, todayIso, { days = 120, limit = 6 } = {}) {
+  const since = addDays(todayIso, -days);
+  const groups = new Map();
+  for (const t of transactions) {
+    if (t.type !== 'expense' || t.amount <= 0 || !t.note || t.date < since || t.date > todayIso) continue;
+    // Grouped by the first word, so "REMA 1000 Torshov" and "Rema 1000 Grünerløkka" are one place.
+    const key = (t.note.toLowerCase().match(/\p{L}{2,}/u) || [t.note.toLowerCase()])[0];
+    const g = groups.get(key) || { count: 0, latest: t };
+    g.count += 1;
+    if (t.date >= g.latest.date) g.latest = t;
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.count - a.count || b.latest.date.localeCompare(a.latest.date))
+    .slice(0, limit)
+    .map((g) => ({ note: g.latest.note, categoryId: g.latest.categoryId, count: g.count }));
+}
+
+/** The expense categories you use most lately, most used first. */
+export function frequentCategories(transactions, todayIso, { days = 120, limit = 6 } = {}) {
+  const since = addDays(todayIso, -days);
+  const counts = new Map();
+  for (const t of transactions) {
+    if (t.type === 'expense' && t.date >= since && t.date <= todayIso) counts.set(t.categoryId, (counts.get(t.categoryId) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id);
 }
 
 // ---------- Health metrics ----------

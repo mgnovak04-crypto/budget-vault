@@ -84,11 +84,15 @@ export function activityDays(ctx, entries, onOpen, { year = false } = {}) {
 
 // ---------- Bills ----------
 
-/** Marks a bill paid for a month and records the payment (today, at its usual amount). */
+/**
+ * Marks a bill paid for a month and records the payment at its usual amount, dated
+ * today: the moment you say you paid, even ahead of its due date or for next month.
+ * Only a month already gone is dated on its due date (ticked off afterwards).
+ */
 export function markBillPaid(ctx, billId, key, { quiet = false } = {}) {
   const bill = ctx.data.bills.find((b) => b.id === billId);
   if (!bill || bill.paid[key]) return;
-  const date = key === monthOf(ctx.today) ? ctx.today : billDueDate(bill, key) || `${key}-01`;
+  const date = key < monthOf(ctx.today) ? billDueDate(bill, key) || `${key}-01` : ctx.today;
   ctx.update((d) => {
     const target = d.bills.find((b) => b.id === billId);
     if (!target) return;
@@ -97,7 +101,8 @@ export function markBillPaid(ctx, billId, key, { quiet = false } = {}) {
     target.payments.push({ month: key, date, amount: billChargeForMonth(target) });
   });
   if (!quiet) {
-    toast(`${bill.name} marked paid. It's in your transactions.`, 'info', 0, {
+    const ahead = key > monthOf(ctx.today) ? ` for ${monthLabel(key)}` : '';
+    toast(`${bill.name} marked paid${ahead}. It's in your transactions.`, 'info', 0, {
       label: 'Undo',
       run: () => markBillUnpaid(ctx, billId, key, { quiet: true }),
     });
@@ -137,7 +142,7 @@ export function billPaymentDialog(ctx, billId, key) {
   const error = errorText();
   const form = h('form', { class: 'stack', novalidate: true },
     h('p', { class: 'muted small' },
-      `${bill.name}, ${monthLabel(key)}. Usually ${money(billChargeForMonth(bill))}.`,
+      `${bill.name}, ${monthLabel(key)}. Usually ${money(billChargeForMonth(bill))}. The date is when you paid: paying early still counts for ${monthLabel(key)}.`,
       bill.frequency === 'monthly' ? ' If you paid a different amount, enter it: this month\'s budget uses what you paid.' : ''),
     h('div', { class: 'form-grid' }, field('Amount paid', amount), field('Date paid', date)),
     error,

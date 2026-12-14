@@ -263,10 +263,19 @@ export function createVaultSession({
     get data() { return current; },
     get row() { return currentRow; },
     get hasUnsaved() { return dirty || saving; },
+    /** Unsaved changes that aren't yet written to this device either (closing now loses them). */
+    get unsavedAtRisk() { return (dirty || saving) && !kept; },
 
     update(mutator) {
       if (!key || gone) return;
       mutator(current);
+      // Every record then has every field, exactly as it will after saving and
+      // reopening, wherever in the app it was created (about 8 ms for 20,000
+      // transactions). The object itself stays the same, so a page that keeps it
+      // (and skips redrawing) still reads the new values.
+      const normalized = normalizeData(current);
+      for (const k of Object.keys(current)) if (!(k in normalized)) delete current[k];
+      Object.assign(current, normalized);
       changed(SAVE_DELAY);
     },
 

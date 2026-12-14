@@ -4,8 +4,13 @@ import {
 } from '../dom.js';
 import { money, parseMoney, centsToInput, dateLabel, monthLabel, plural } from '../format.js';
 import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
-import { monthOf, moneyActivity, activityTotals, scheduledPayments } from '../finance.js';
-import { decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, buildImport, toCSV } from '../csv.js';
+import {
+  monthOf, moneyActivity, activityTotals, toPaySoon, billMonthToPay, addDays, frequentMerchants, frequentCategories,
+} from '../finance.js';
+import {
+  decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, toCSV, guessCategory, categoryHistory,
+} from '../csv.js';
+import { buildImport, applyImport, undoImport, importChoices, choiceOf, retarget, namesMatch } from '../bankimport.js';
 import { card, empty, stat } from './common.js';
 import {
   KIND_LABELS, activityDays, activityText, billPaymentDialog, contributionDialog, debtPaymentDialog, markBillPaid,
@@ -20,38 +25,114 @@ function defaultDate(ctx) {
   return ctx.month === monthOf(ctx.today) ? ctx.today : `${ctx.month}-01`;
 }
 
-/** Add or edit a single transaction. */
+const DEFAULT_CATEGORIES = ['groceries', 'dining', 'transportation', 'shopping', 'entertainment', 'personal'];
+
+/**
+ * Add (quickly) or edit a transaction. The amount comes first; the places you buy from
+ * most fill in a description and category with one tap, and the category is guessed
+ * from what you type. Paying a bill or a debt points you to marking it paid instead,
+ * so it isn't counted twice.
+ */
 export function transactionDialog(ctx, existing) {
-  const { data } = ctx;
+  const { data, today } = ctx;
   const tx = existing || { type: 'expense', amount: null, date: defaultDate(ctx), categoryId: 'other', note: '' };
   const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   let type = tx.type;
-  const amount = moneyInput({ name: 'amount', required: true, value: tx.amount != null ? centsToInput(Math.abs(tx.amount)) : '' });
+  let categoryChosen = Boolean(existing); // stop guessing once the user picks one
+  const amount = moneyInput({ name: 'amount', required: true, class: 'input input-money input-hero', 'aria-label': 'Amount', value: tx.amount != null ? centsToInput(Math.abs(tx.amount)) : '' });
   const date = input({ type: 'date', name: 'date', required: true, value: tx.date });
-  const category = select(categoryOptions(data), tx.categoryId === 'income' ? 'other' : tx.categoryId, { name: 'category' });
-  const note = input({ name: 'note', maxlength: 140, placeholder: 'e.g. Grocery store', value: tx.note });
+  const note = input({ name: 'note', maxlength: 140, placeholder: 'e.g. Rema 1000', autocomplete: 'off', value: tx.note });
+  const category = select(categoryOptions(data), tx.categoryId === 'income' ? 'other' : tx.categoryId, { name: 'category', 'aria-label': 'Category' });
   const refund = checkbox('This is a refund (it reduces spending in this category)', tx.type === 'expense' && tx.amount < 0);
-  const categoryField = field('Category', category);
+  const ids = new Set(data.categories.map((c) => c.id));
+  const history = categoryHistory(data.transactions);
+
+  // Category chips: the ones you use most, then common ones, plus the full list.
+  const top = [...new Set([...frequentCategories(data.transactions, today), ...DEFAULT_CATEGORIES])].filter((id) => ids.has(id)).slice(0, 6);
+  const chipRow = h('div', { class: 'chips', role: 'group', 'aria-label': 'Common categories' });
+  const renderChips = () => fill(chipRow, top.map((id) => h('button', {
+    type: 'button',
+    class: ['chip', category.value === id && 'active'],
+    'aria-pressed': String(category.value === id),
+    onclick: () => { category.value = id; categoryChosen = true; renderChips(); },
+  }, categoryName(data, id))));
+  category.addEventListener('change', () => { categoryChosen = true; renderChips(); });
+  renderChips();
+
+  // One-tap places (new expenses only).
+  const picks = existing ? [] : frequentMerchants(data.transactions, today);
+  const pickRow = picks.length ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Places you buy from often' },
+    picks.map((m) => h('button', {
+      type: 'button',
+      class: 'chip chip-pick',
+      onclick: () => {
+        note.value = m.note;
+        if (ids.has(m.categoryId)) { category.value = m.categoryId; categoryChosen = true; renderChips(); }
+        checkPayment();
+        amount.focus();
+      },
+    }, m.note))) : null;
+
+  // Paying a bill or a debt? Point to the way that keeps it from being counted twice.
+  const paymentHint = h('div');
+  const checkPayment = () => {
+    const text = note.value.trim();
+    const bill = text && type === 'expense' ? data.bills.find((b) => billMonthToPay(b, today) && namesMatch(b.name, text)) : null;
+    const key = bill ? billMonthToPay(bill, today) : null;
+    const debt = text && type === 'expense' && !bill ? data.debts.find((d) => d.balance > 0 && namesMatch(d.name, text)) : null;
+    fill(paymentHint, bill
+      ? h('div', { class: 'callout info' }, icon('info'), h('div',
+        h('strong', `Paying ${bill.name}?`),
+        h('span', `Mark it paid${key !== monthOf(today) ? ` for ${monthLabel(key)}` : ''} instead: it shows here too and isn't counted twice. `),
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { dlg.close(); markBillPaid(ctx, bill.id, key); } }, `Mark ${bill.name} paid`)))
+      : debt
+        ? h('div', { class: 'callout info' }, icon('info'), h('div',
+          h('strong', `Paying ${debt.name}?`),
+          h('span', 'Record it as a debt payment, so it comes off the balance. '),
+          h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { dlg.close(); recordPaymentDialog(ctx, debt.id); } }, 'Record payment')))
+        : null);
+  };
+  note.addEventListener('input', () => {
+    if (!categoryChosen && type === 'expense') {
+      const guess = guessCategory(note.value, history, ids);
+      if (guess !== 'other' || note.value.trim() === '') { category.value = guess; renderChips(); }
+    }
+    checkPayment();
+  });
+
+  const dateChips = h('div', { class: 'chips' },
+    [['Today', today], ['Yesterday', addDays(today, -1)]].map(([label, value]) => h('button', {
+      type: 'button',
+      class: ['chip', date.value === value && 'active'],
+      onclick: (e) => {
+        date.value = value;
+        for (const chip of dateChips.children) chip.classList.toggle('active', chip === e.currentTarget);
+      },
+    }, label)));
+  date.addEventListener('change', () => { for (const chip of dateChips.children) chip.classList.remove('active'); checkPayment(); });
+
+  const categoryField = h('div', { class: 'field full' },
+    h('span', { class: 'field-label' }, 'Category'), chipRow, category);
   const incomeHint = h('p', { class: 'field-hint' },
     'Use this for one-off income like a gift, side job or tax refund. Your regular paycheck is already counted from Bills & income.');
   const sync = () => {
     categoryField.hidden = type !== 'expense';
     refund.el.hidden = type !== 'expense';
     incomeHint.hidden = type !== 'income';
+    if (pickRow) pickRow.hidden = type !== 'expense';
+    checkPayment();
   };
   sync();
   const error = errorText();
-  const form = h('form', { class: 'stack', novalidate: true },
+  const form = h('form', { class: 'stack quick-add', novalidate: true },
     segmented('tx-type', [['expense', 'Expense'], ['income', 'Income']], type, (v) => { type = v; sync(); }),
-    h('div', { class: 'form-grid' },
-      field('Amount', amount),
-      field('Date', date),
-      h('div', { class: 'full' }, field('Description', note)),
-      categoryField),
+    amount,
+    h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'What for'), note, pickRow),
+    paymentHint,
+    categoryField,
+    h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'Date'), h('div', { class: 'row date-row' }, dateChips, date)),
     refund.el,
     incomeHint,
-    existing ? null : h('p', { class: 'field-hint' },
-      'Paying a bill or a debt? Mark the bill paid, or record the debt payment, instead: it shows up here too, and isn\'t counted twice.'),
     error,
     h('div', { class: 'modal-actions' },
       existing ? h('button', {
@@ -74,6 +155,7 @@ export function transactionDialog(ctx, existing) {
     const cents = Math.abs(parseMoney(amount.value) ?? 0);
     if (!cents) {
       error.textContent = 'Enter an amount greater than zero.';
+      amount.focus();
       return;
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) {
@@ -94,9 +176,18 @@ export function transactionDialog(ctx, existing) {
       else d.transactions.push(record);
     });
     dlg.close();
-    toast(existing ? 'Transaction saved.' : 'Transaction added.');
+    if (existing) {
+      toast('Transaction saved.');
+    } else {
+      const what = type === 'income' ? 'one-off income' : categoryName(ctx.data, record.categoryId);
+      toast(`Added ${money(record.amount)} · ${what}.`, 'info', 0, {
+        label: 'Undo',
+        run: () => ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.id !== record.id); }),
+      });
+    }
   });
   const dlg = modal(existing ? 'Edit transaction' : 'Add transaction', form);
+  if (!existing) amount.focus();
 }
 
 /** Opens the right editor for an entry in the activity list. */
@@ -113,25 +204,29 @@ function monthRange(key) {
   return { from: `${key}-01`, to: `${key}-31` };
 }
 
-/** Bills and debt payments due this month that aren't paid yet, each one tap from done. */
+/**
+ * Bills and debt payments to pay soon, each one tap from done: this month's unpaid
+ * ones, and next month's bills due within a month, for paying ahead.
+ */
 function stillToPay(ctx) {
   const { data, today } = ctx;
   const key = monthOf(today);
-  const due = scheduledPayments(data, key).filter((p) => !p.paid);
+  const due = toPaySoon(data, today);
   if (!due.length) return null;
   const total = due.reduce((sum, p) => sum + p.amount, 0);
-  return card(`Still to pay in ${monthLabel(key)}`, `${plural(due.length, 'payment')} · ${money(total)}. Tick them off as you pay and they show up below.`,
+  return card('To pay soon', `${plural(due.length, 'payment')} · ${money(total)}. Tick them off when you pay, even early, and they show up below.`,
     h('div', { class: 'list' }, due.map((p) => h('div', { class: 'list-item' },
       h('div', { class: 'grow' },
         h('div', { class: 'title' }, p.name),
         h('div', { class: 'meta' },
           p.date < today ? `Was due ${dateLabel(p.date)}` : p.date === today ? 'Due today' : `Due ${dateLabel(p.date, { weekday: true })}`,
+          p.month !== key ? ` · for ${monthLabel(p.month)}` : '',
           p.kind === 'debt' ? ' · minimum payment' : '',
           p.autopay ? ' · Autopay' : '')),
       h('span', { class: 'num strong' }, money(p.amount)),
       p.kind === 'bill'
-        ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => markBillPaid(ctx, p.id, key) }, icon('check'), 'Paid')
-        : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => recordPaymentDialog(ctx, p.id) }, 'Record')))));
+        ? h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `${p.name} paid`, onclick: () => markBillPaid(ctx, p.id, p.month) }, icon('check'), 'Paid')
+        : h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `Record payment to ${p.name}`, onclick: () => recordPaymentDialog(ctx, p.id) }, 'Record')))));
 }
 
 export function transactionsView(ctx) {
@@ -316,55 +411,73 @@ async function importDialog(ctx) {
     }, ctx.data);
     const valid = proposal.filter((p) => p.valid);
     const invalid = proposal.length - valid.length;
-    const count = h('strong');
+    const summary = h('p', { class: 'import-summary' });
     const importBtn = h('button', { type: 'button', class: 'btn btn-primary' });
+    const describe = (counts) => [
+      [counts.expense, 'purchase', 'purchases'],
+      [counts.income, 'income entry', 'income entries'],
+      [counts.bill, 'bill paid', 'bills paid'],
+      [counts.debt, 'debt payment'],
+      [counts.saving, 'savings entry', 'savings entries'],
+    ].filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many)).join(', ');
     const refresh = () => {
-      const n = valid.filter((p) => p.include).length;
-      count.textContent = plural(n, 'transaction');
-      importBtn.textContent = `Import ${plural(n, 'transaction')}`;
+      const counts = { expense: 0, income: 0, bill: 0, debt: 0, saving: 0 };
+      for (const p of valid) if (p.include) counts[p.action] += 1;
+      const n = Object.values(counts).reduce((a, b) => a + b, 0);
+      const skipped = valid.length - n;
+      fill(summary,
+        n ? h('strong', describe(counts)) : h('strong', 'Nothing selected'),
+        skipped ? ` · ${skipped} skipped` : '');
+      importBtn.textContent = n ? `Import ${plural(n, 'row')}` : 'Import';
       importBtn.disabled = n === 0;
     };
     const options = categoryOptions(ctx.data);
     const tableRows = valid.map((p) => {
       const tr = h('tr', { class: p.include ? '' : 'excluded' });
+      const reason = h('div', { class: 'tiny muted' });
       const box = h('input', { type: 'checkbox', checked: p.include, 'aria-label': `Import ${p.note}` });
-      box.addEventListener('change', () => {
-        p.include = box.checked;
+      const kind = select(importChoices(p, ctx.data), choiceOf(p), { class: 'select input-sm', 'aria-label': `Import ${p.note} as` });
+      const category = select(options, p.type === 'income' ? 'other' : p.categoryId, { class: 'select input-sm', 'aria-label': 'Category' });
+      const show = () => {
+        box.checked = p.include;
         tr.className = p.include ? '' : 'excluded';
+        reason.textContent = p.reason;
+        category.hidden = p.action !== 'expense';
         refresh();
-      });
-      const categoryCell = p.type === 'income'
-        ? h('span', { class: 'badge badge-good' }, 'Income')
-        : (() => {
-          const el = select(options, p.categoryId, { class: 'select input-sm', 'aria-label': 'Category' });
-          el.addEventListener('change', () => { p.categoryId = el.value; });
-          return el;
-        })();
+      };
+      box.addEventListener('change', () => { p.include = box.checked; show(); });
+      kind.addEventListener('change', () => { retarget(p, kind.value, ctx.data); show(); });
+      category.addEventListener('change', () => { p.categoryId = category.value; });
       // The c-* classes let a phone lay each row out as a card (see .table.review).
       tr.append(
         h('td', { class: 'c-box' }, box),
         h('td', { class: 'c-date nowrap small' }, dateLabel(p.date, { year: true })),
-        h('td', { class: 'c-desc' }, h('div', p.note || '—'), p.reason ? h('div', { class: 'tiny muted' }, p.reason) : null),
+        h('td', { class: 'c-desc' }, h('div', p.note || '—'), reason),
         h('td', { class: ['c-amt', 'r', p.type === 'income' ? 'pos' : ''] }, p.type === 'income' ? `+${money(p.amount)}` : money(p.amount)),
-        h('td', { class: 'c-cat' }, categoryCell));
+        h('td', { class: 'c-cat' }, h('div', { class: 'import-as' }, kind, category)));
+      show();
       return tr;
     });
     refresh();
     importBtn.addEventListener('click', () => {
       const chosen = valid.filter((p) => p.include);
-      ctx.update((d) => {
-        for (const p of chosen) {
-          d.transactions.push({ id: uid(), date: p.date, type: p.type, amount: p.amount, categoryId: p.categoryId, note: p.note });
-        }
-      });
+      let receipt;
+      ctx.update((d) => { receipt = applyImport(d, chosen, uid); });
       dlg.close();
-      toast(`Imported ${plural(chosen.length, 'transaction')}.`);
+      toast(`Imported: ${describe(receipt.counts)}.`, 'info', 0, {
+        label: 'Undo',
+        run: () => {
+          ctx.update((d) => undoImport(d, receipt));
+          toast('Import undone.');
+        },
+      });
     });
     fill(body,
-      h('p', {}, 'Selected: ', count, '. Uncheck anything you don\'t want, and fix categories as needed - future imports learn from your choices.'),
+      summary,
+      h('p', { class: 'small muted' }, 'Untick anything you don\'t want and fix what each row is. Payments to your bills, debts and savings goals are recognized and tick them off; the next import remembers what you choose here.'),
       invalid ? h('div', { class: 'callout warning' }, icon('alert'), h('div', `${plural(invalid, 'row')} couldn't be read and will be skipped. If that's most of the file, go back and check the column choices.`)) : null,
       h('div', { class: 'table-wrap' }, h('table', { class: 'table review' },
-        h('thead', {}, h('tr', {}, h('th', h('span', { class: 'sr-only' }, 'Import')), h('th', 'Date'), h('th', 'Description'), h('th', { class: 'r' }, 'Amount'), h('th', 'Category'))),
+        h('thead', {}, h('tr', {}, h('th', h('span', { class: 'sr-only' }, 'Import')), h('th', 'Date'), h('th', 'Description'), h('th', { class: 'r' }, 'Amount'), h('th', 'Import as'))),
         h('tbody', {}, tableRows))),
       h('div', { class: 'modal-actions' },
         h('button', { type: 'button', class: 'btn left', onclick: mappingStep }, 'Back'),

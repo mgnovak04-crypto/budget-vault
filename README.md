@@ -10,9 +10,10 @@ euros or pounds.
 ## What it does
 
 - **Dashboard.** What's left over this month, and **what's left until payday**: your last pay minus this pay period's bills, debt payments, savings and spending, spread over the days until your next payday (tap "How this is worked out" to see the sums). Also where your income goes, upcoming bills to tick off, your recent activity, and plain-language insights (overspending pace, categories running above normal, minimum payments that don't cover interest, and more).
-- **Transactions: everything in one list.** Spending, one-off income, bills you've marked paid, debt payments and money moved to savings, grouped by day with each day's total. Search and filter by type, category or month, or look across all months. Bills and debt payments still due this month are listed at the top, one tap from paid. Tap any entry to correct its amount or date, and most changes can be undone from the message that pops up.
-- **Spending import.** Import your bank's CSV export. Norwegian (DNB/Nordea-style), US and UK formats are recognized, categories are guessed and then learned from your choices, and duplicates, transfers and your fixed bills are skipped so nothing is counted twice.
-- **Fixed bills and income.** Rent, insurance and subscriptions, weekly to yearly, and your payday (paydays on a weekend move to the Friday before, if that's how you're paid). Yearly bills are spread into a monthly set-aside. Marking a bill paid records the payment; if a monthly bill came in higher or lower, change the amount and that month's budget uses what you paid. Also finds forgotten subscriptions hiding in your transactions.
+- **Quick add.** On a phone, the **+** button above the tab bar adds an expense from any page; on a computer, press **N**. The amount comes first, the places you buy from most are one tap away, and the category is guessed as you type. Typing a bill's or debt's name points you to marking it paid instead, so nothing is counted twice.
+- **Transactions: everything in one list.** Spending, one-off income, bills you've marked paid, debt payments and money moved to savings, grouped by day with each day's total. Search and filter by type, category or month, or look across all months. **To pay soon** lists this month's unpaid bills and debt payments, plus next month's bills due within a month, each one tap from paid. Tap any entry to correct its amount or date, and most changes can be undone from the message that pops up.
+- **Bank import.** Import your bank's CSV export. Norwegian (DNB/Nordea-style), US and UK formats are recognized and categories are guessed. Payments to your bills, debts and savings goals are recognized too: rent ticks off the right month with the bank's date and amount, a card payment comes off the card's balance, a transfer to a goal adds to it. Pick what any row is from a list, and the next import remembers your choice. Duplicates, transfers between your own accounts and your regular pay are left unticked so nothing is counted twice, and the whole import can be undone.
+- **Fixed bills and income.** Rent, insurance and subscriptions, weekly to yearly, and your payday (paydays on a weekend move to the Friday before, if that's how you're paid). Yearly bills are spread into a monthly set-aside. Marking a bill paid records the payment the moment you tap it, even when you pay early or ahead for next month; if a monthly bill came in higher or lower, change the amount and that month's budget uses what you paid. **Add to calendar** puts bills, debt payments and paydays in your phone's calendar, with a reminder the day before each bill. Also finds forgotten subscriptions hiding in your transactions.
 - **Budgets** per category, filled from your own averages in one click.
 - **Debts and payoff planner.** Compares **avalanche** (highest interest first) with **snowball** (smallest balance first) and minimum payments only. Shows your debt-free date, total interest, payoff order, a balance chart, and "what if I paid more?".
 - **Trips and holidays.** Plan trips, Christmas, Easter (dates calculated for every year) and extra income such as holiday pay (*feriepenger*) or the half-tax month. You see what's coming over the next two years and how much to set aside each month. It also spots last year's expensive months for you.
@@ -78,7 +79,19 @@ ruby dev/server.rb
 ```
 
 Then open <http://localhost:8787>. Data stays in `dev/.mock-db.json` on your computer.
-The automated tests run at <http://localhost:8787/tests/>.
+(With Ruby 3 or newer, run `gem install webrick` once first.)
+
+## Tests
+
+- `npm test` runs the unit tests in Node; they also run in the browser at
+  <http://localhost:8787/tests/> while the local server is running.
+- `npm run e2e` clicks through the whole app in Chromium on a computer and a phone:
+  signing up, payday, bills and debts, quick add, a bank import, paying ahead, undo,
+  locking, and a change made on the phone reaching the computer. It starts its own
+  local server with a throwaway database, so your demo data isn't touched. It needs
+  Playwright (`npm install --no-save playwright && npx playwright install chromium`).
+
+GitHub runs both on every pull request, and again before every deploy.
 
 ## Put it online
 
@@ -98,12 +111,15 @@ app/                 The web app (static files, deployed to GitHub Pages)
   js/offline.js      Saves the app's own files so it opens without a connection
   sw.js              Service worker that serves those saved files when offline
   js/finance.js      Budget maths: averages, payoff simulation, forecast, insights
-  js/csv.js          Bank statement import/export
+  js/csv.js          Reading bank statements, and CSV export
+  js/bankimport.js   Matching statement rows to spending, bills, debts and savings
+  js/calendar.js     Bills, debt payments and paydays as a calendar file
   js/views/          One file per page
 supabase/setup.sql   Database table, Row Level Security and account deletion
 scripts/configure.mjs  Writes the Supabase settings into the site at deploy time
 dev/server.rb        Local demo server (mock sign-in and database)
 tests/               Unit tests (run in the browser locally and in Node on GitHub)
+tests/e2e/           Click-through test of the whole app (Playwright)
 ```
 
 ---

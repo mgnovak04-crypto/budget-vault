@@ -1,8 +1,9 @@
 import { test, assert } from './harness.js';
 import {
   parseCSV, detectDelimiter, parseDate, guessDateFormat, guessColumns, hasHeaderRow, merchantKey, guessCategory,
-  buildImport, toCSV, decodeText,
+  toCSV, decodeText,
 } from '../app/js/csv.js';
+import { buildImport } from '../app/js/bankimport.js';
 import { parseMoney, centsToInput, money, moneyPlaceholder, setMoneyFormat, detectCurrency } from '../app/js/format.js';
 import { createEmptyData } from '../app/js/store.js';
 
@@ -183,7 +184,8 @@ test('import proposals skip duplicates, transfers, income and fixed bills by def
   const by = (text) => proposal.find((p) => p.note && p.note.includes(text));
   assert.equal(by('PAYROLL').type, 'income');
   assert.equal(by('PAYROLL').include, false);
-  assert.equal(by('LANDLORD').include, false, 'matches the rent bill amount');
+  assert.equal(by('LANDLORD').action, 'bill', 'matches the rent bill amount, so it marks the bill paid');
+  assert.equal(by('LANDLORD').include, true);
   assert.equal(by('WHOLE FOODS').include, true);
   assert.equal(by('WHOLE FOODS').amount, 87_20);
   assert.equal(by('WHOLE FOODS').categoryId, 'groceries');

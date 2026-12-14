@@ -182,8 +182,14 @@ export function dashboardView(ctx) {
 
   // ---- Insights ----
   const notes = s.isCurrent ? insights(data, today, { money, date: (iso) => dateLabel(iso) }) : [];
+  const shown = notes.slice(0, 3);
+  const more = notes.slice(3, 8);
   const insightsCard = notes.length
-    ? card('Insights', 'Things worth a look this month', h('div', { class: 'stack' }, notes.slice(0, 6).map((n) => callout(n.level, n.title, n.detail))))
+    ? card('Insights', 'Things worth a look this month',
+      h('div', { class: 'stack' }, shown.map((n) => callout(n.level, n.title, n.detail))),
+      more.length ? h('details', { class: 'disclosure' },
+        h('summary', `${more.length} more`),
+        h('div', { class: 'stack' }, more.map((n) => callout(n.level, n.title, n.detail)))) : null)
     : null;
 
   // ---- Trips, holidays and extra income coming up ----
