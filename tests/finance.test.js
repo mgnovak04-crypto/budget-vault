@@ -4,6 +4,8 @@ import {
   simulatePayoff, comparePayoff, extraScenarios, billDueOn, upcomingPayments, forecastYear, billAmountInMonth,
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
+  payDates, payPeriod, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
+  scheduledPayments,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
 
@@ -377,4 +379,135 @@ test('net worth and the health checklist', () => {
   assert.equal(checks.irregular.ok, false);
   data.events.push(event('Summer', 7, 10_000_00));
   assert.equal(Object.fromEntries(healthCheck(data, '2026-12-13').map((c) => [c.id, c])).irregular.ok, true);
+});
+
+// ---------- Bill payments, paydays and the activity list ----------
+
+const mbill = (id, amount, dueDay, extra = {}) => ({
+  id, name: id, amount, frequency: 'monthly', dueDay, dueMonth: 1, categoryId: 'housing', autopay: false, paid: {}, payments: [], ...extra,
+});
+const salary = (extra = {}) => ({ id: 'pay', name: 'Salary', amount: 32000_00, frequency: 'monthly', payDay: 15, payDate: '', payEarly: true, ...extra });
+
+test('weekday and daysBetween use the calendar, not the clock', () => {
+  assert.equal(weekday('2026-12-14'), 1); // Monday
+  assert.equal(weekday('2026-11-15'), 0); // Sunday
+  assert.equal(daysBetween('2026-12-14', '2026-12-15'), 1);
+  assert.equal(daysBetween('2026-12-31', '2027-01-15'), 15);
+  assert.equal(daysBetween('2026-03-28', '2026-03-30'), 2); // across a clock change
+});
+
+test('monthly paydays move to the Friday before a weekend', () => {
+  assert.deepEqual(payDates(salary(), '2026-11-01', '2027-03-01'), ['2026-11-13', '2026-12-15', '2027-01-15', '2027-02-15']);
+  assert.deepEqual(payDates(salary({ payEarly: false }), '2026-11-01', '2026-12-01'), ['2026-11-15']);
+  // The 31st means the last day of shorter months; 1 Jan 2028 is a Saturday, so it is paid 31 Dec.
+  assert.deepEqual(payDates(salary({ payDay: 31 }), '2027-02-01', '2027-05-01'), ['2027-02-26', '2027-03-31', '2027-04-30']);
+  assert.deepEqual(payDates(salary({ payDay: 1 }), '2027-12-20', '2028-01-10'), ['2027-12-31']);
+  assert.deepEqual(payDates(salary({ payDay: 0 }), '2026-11-01', '2027-03-01'), [], 'no payday set');
+});
+
+test('twice-a-month, every-2-weeks, quarterly and yearly paydays', () => {
+  assert.deepEqual(payDates(salary({ frequency: 'semimonthly' }), '2027-01-01', '2027-03-01'), ['2027-01-15', '2027-01-29', '2027-02-15', '2027-02-26']);
+  const biweekly = salary({ frequency: 'biweekly', payDay: 0, payDate: '2026-12-04' });
+  assert.deepEqual(payDates(biweekly, '2026-12-10', '2027-01-10'), ['2026-12-18', '2027-01-01']);
+  assert.deepEqual(payDates(biweekly, '2026-11-01', '2026-11-25'), ['2026-11-06', '2026-11-20'], 'works back from the date given');
+  assert.deepEqual(payDates(biweekly, '2026-12-18', '2026-12-19'), ['2026-12-18'], 'from is inclusive');
+  const quarterly = salary({ frequency: 'quarterly', payDate: '2026-02-20' });
+  assert.deepEqual(payDates(quarterly, '2026-01-01', '2027-01-01'), ['2026-02-20', '2026-05-20', '2026-08-20', '2026-11-20']);
+  const yearly = salary({ frequency: 'yearly', payDate: '2025-06-14' });
+  assert.deepEqual(payDates(yearly, '2026-01-01', '2027-01-01'), ['2026-06-12'], '14 June 2026 is a Sunday');
+});
+
+test('until payday: the last pay minus what the period owes and what was spent since', () => {
+  const data = createEmptyData();
+  data.incomes.push(salary());
+  data.bills.push(mbill('rent', 12000_00, 1), mbill('power', 1500_00, 20));
+  data.debts.push(debt('card', 20000_00, 22.9, 1500_00, { dueDay: 10, payments: [{ id: 'p1', date: '2026-12-10', amount: 1500_00, note: '' }] }));
+  data.goals.push({ id: 'g', name: 'Buffer', kind: 'emergency', target: 50000_00, targetDate: '', monthly: 1000_00, contributions: [] });
+  data.transactions.push(
+    tx('2026-11-12', 999_00), // before payday (13 Nov, moved from Sunday 15 Nov): not counted
+    tx('2026-11-20', 850_00), tx('2026-12-08', 2300_00, 'shopping'), tx('2026-12-14', 89_00, 'dining'),
+    tx('2026-12-01', 500_00, 'income', 'income'),
+  );
+  const p = payPeriod(data, '2026-12-14');
+  assert.equal(p.start, '2026-11-13');
+  assert.equal(p.end, '2026-12-15');
+  assert.equal(p.daysLeft, 1);
+  assert.equal(p.paychecks, 32000_00);
+  assert.equal(p.extraIncome, 500_00);
+  assert.equal(p.bills, 13500_00);
+  assert.equal(p.debt, 1500_00);
+  assert.equal(p.savings, 1000_00);
+  assert.equal(p.spending, 3239_00);
+  assert.equal(p.left, 32500_00 - 13500_00 - 1500_00 - 1000_00 - 3239_00);
+  assert.equal(p.perDay, p.left);
+
+  // On payday a new period starts, and the money is spread over the whole month.
+  const fresh = payPeriod(data, '2026-12-15');
+  assert.equal(fresh.start, '2026-12-15');
+  assert.equal(fresh.end, '2027-01-15');
+  assert.equal(fresh.daysLeft, 31);
+  assert.equal(fresh.spending, 0);
+  assert.equal(fresh.perDay, Math.floor(fresh.left / 31));
+});
+
+test('until payday counts a pay period\'s share when paid every two weeks', () => {
+  const data = createEmptyData();
+  data.incomes.push(salary({ frequency: 'biweekly', amount: 15000_00, payDay: 0, payDate: '2026-12-04' }));
+  data.bills.push(mbill('rent', 13000_00, 1));
+  data.transactions.push(tx('2026-12-05', 1000_00));
+  const p = payPeriod(data, '2026-12-10');
+  assert.equal(p.start, '2026-12-04');
+  assert.equal(p.end, '2026-12-18');
+  assert.equal(p.daysLeft, 8);
+  assert.equal(p.paychecks, 15000_00);
+  assert.equal(p.bills, 6000_00, '12/26 of a month of rent');
+  assert.equal(p.left, 8000_00);
+  assert.equal(p.perDay, 1000_00);
+});
+
+test('without a payday there is no pay period', () => {
+  const data = createEmptyData();
+  data.incomes.push(salary({ payDay: 0 }));
+  assert.equal(payPeriod(data, '2026-12-14'), null);
+});
+
+test('a bill marked paid is a payment: recorded, or assumed on its due date', () => {
+  const rent = mbill('rent', 12000_00, 1, { paid: { '2026-11': true, '2026-12': true }, payments: [{ month: '2026-12', date: '2026-12-02', amount: 12100_00 }] });
+  assert.deepEqual(billPayment(rent, '2026-12'), { month: '2026-12', date: '2026-12-02', amount: 12100_00, assumed: false });
+  assert.deepEqual(billPayment(rent, '2026-11'), { month: '2026-11', date: '2026-11-01', amount: 12000_00, assumed: true });
+  assert.equal(billPayment(rent, '2026-10'), null);
+  // A monthly bill counts what was actually paid; other months its usual amount.
+  assert.equal(billCostInMonth(rent, '2026-12'), 12100_00);
+  assert.equal(billCostInMonth(rent, '2026-11'), 12000_00);
+  const yearly = mbill('insurance', 6000_00, 10, { frequency: 'yearly', dueMonth: 3, paid: { '2026-03': true }, payments: [{ month: '2026-03', date: '2026-03-09', amount: 6000_00 }] });
+  assert.equal(billCostInMonth(yearly, '2026-03'), 500_00, 'yearly bills stay spread over the year');
+
+  const data = createEmptyData();
+  data.incomes.push(salary());
+  data.bills.push(rent);
+  assert.equal(monthSummary(data, '2026-12', '2026-12-14').bills, 12100_00);
+});
+
+test('the activity list shows spending, bills paid, debt payments and savings together', () => {
+  const data = createEmptyData();
+  data.transactions.push(tx('2026-12-03', 450_00, 'dining'), tx('2026-12-05', 200_00, 'income', 'income'), tx('2026-11-30', 99_00));
+  data.bills.push(mbill('rent', 12000_00, 1, { paid: { '2026-12': true }, payments: [{ month: '2026-12', date: '2026-12-01', amount: 12000_00 }] }));
+  data.debts.push(debt('card', 5000_00, 20, 500_00, { payments: [{ id: 'p1', date: '2026-12-10', amount: 500_00, note: 'Min' }] }));
+  data.goals.push({ id: 'g', name: 'Trip', kind: 'savings', target: 1000_00, targetDate: '', monthly: 0, contributions: [{ id: 'c1', date: '2026-12-12', amount: 300_00 }, { id: 'c2', date: '2026-12-13', amount: -50_00 }] });
+  const list = moneyActivity(data, { from: '2026-12-01', to: '2026-12-31' });
+  assert.deepEqual(list.map((e) => `${e.date} ${e.kind}`), [
+    '2026-12-13 saving', '2026-12-12 saving', '2026-12-10 debt', '2026-12-05 income', '2026-12-03 expense', '2026-12-01 bill',
+  ]);
+  assert.equal(list.find((e) => e.kind === 'debt').note, 'Min');
+  assert.deepEqual(activityTotals(list), { spent: 450_00, income: 200_00, bills: 12000_00, debt: 500_00, saved: 250_00 });
+  assert.equal(moneyActivity(data).length, 7, 'every month');
+});
+
+test('scheduled payments list each bill once a month and debts with a minimum', () => {
+  const data = createEmptyData();
+  data.bills.push(mbill('rent', 12000_00, 1, { paid: { '2026-12': true } }), mbill('gym', 300_00, 5, { frequency: 'semimonthly' }), mbill('lunch', 100_00, 1, { frequency: 'weekly' }));
+  data.debts.push(debt('card', 5000_00, 20, 500_00, { dueDay: 31 }), debt('done', 0, 20, 500_00));
+  const due = scheduledPayments(data, '2026-12');
+  assert.deepEqual(due.map((p) => `${p.date} ${p.id} ${p.paid}`), ['2026-12-01 rent true', '2026-12-05 gym false', '2026-12-31 card false']);
+  assert.equal(due[1].amount, 600_00, 'both halves of a twice-a-month bill');
 });

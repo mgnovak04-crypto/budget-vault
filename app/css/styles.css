@@ -568,10 +568,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .list-item .title { font-weight: 560; overflow-wrap: anywhere; }
 .list-item .meta { font-size: 0.8rem; color: var(--muted); }
 
-.tx-day { padding: 14px 0 4px; font-size: 0.78rem; font-weight: 620; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.tx-day {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0 4px;
+  font-size: 0.78rem;
+  font-weight: 620;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.tx-day .num { text-transform: none; letter-spacing: 0; font-weight: 560; }
+.tx-count { margin-top: 12px; }
 .tx-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
   width: 100%;
@@ -585,8 +597,46 @@ button, input, select, textarea { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .tx-row:hover { background: var(--surface-2); }
-.tx-row .title { font-weight: 540; overflow-wrap: anywhere; }
+.tx-row .title { font-weight: 540; overflow-wrap: anywhere; margin-right: 6px; }
 .tx-row .amount { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.tx-main { min-width: 0; }
+.tx-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: 1px; }
+.tx-note { display: block; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+.tx-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.tx-icon svg { width: 16px; height: 16px; }
+.kind-bill .tx-icon, .kind-debt .tx-icon { background: var(--accent-soft); color: var(--link); }
+.kind-income .tx-icon, .kind-saving .tx-icon { background: var(--good-soft); color: var(--good-ink); }
+.tx-compact .tx-row { padding-top: 8px; padding-bottom: 8px; }
+.kpis-compact .stat { padding: 12px 14px; }
+.kpis-compact .stat-value { font-size: 1.15rem; font-size: clamp(0.95rem, 10cqi, 1.15rem); }
+.paid-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.link-text { color: var(--link); font-size: 0.88rem; }
+
+/* Until payday, inside the dashboard's hero. */
+.payday {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--info-soft);
+}
+.payday.over { background: var(--critical-soft); }
+.payday-head { display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
+.payday-head svg { width: 16px; height: 16px; }
+.payday-value { font-size: 1.5rem; font-weight: 660; letter-spacing: -0.01em; margin: 2px 0; overflow-wrap: anywhere; }
+.payday-math > summary { cursor: pointer; color: var(--link); font-size: 0.85rem; margin-top: 6px; }
+.payday-math[open] > summary { margin-bottom: 8px; }
+.payday-math .row { font-size: 0.88rem; flex-wrap: nowrap; }
+.payday-total { border-top: 1px solid var(--border-strong); padding-top: 6px; }
+.payday-nudge { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; margin-top: 4px; text-align: left; }
+.payday-nudge svg { width: 16px; height: 16px; flex: none; }
 
 .badge {
   display: inline-flex;
@@ -838,6 +888,19 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
   max-width: 380px;
 }
 .toast.error { background: var(--critical); color: #fff; }
+.toast.has-action { display: flex; align-items: center; gap: 14px; }
+.toast-action {
+  flex: none;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
 @media (max-width: 860px) {
   /* Above the tab bar and the home indicator. */
   .toasts {
@@ -881,6 +944,11 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .toolbar .input, .toolbar .select { width: auto; min-width: 150px; }
 .toolbar .grow { flex: 1; min-width: 180px; }
+@media (max-width: 640px) {
+  /* Search on its own row, the filters side by side below it. */
+  .toolbar .grow { flex-basis: 100%; }
+  .toolbar .select { flex: 1 1 calc(50% - 5px); min-width: 0; }
+}
 
 .debt-card { display: flex; flex-direction: column; gap: 12px; }
 .debt-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }

@@ -104,6 +104,10 @@ const ICONS = {
   plane: 'M12 2.5c.8 0 1.5.7 1.5 1.5v5l8 4.5v2l-8-2.5V18l2 1.5V21l-3.5-1-3.5 1v-1.5l2-1.5v-5l-8 2.5v-2l8-4.5V4c0-.8.7-1.5 1.5-1.5z',
   wallet: 'M3 7.5A2.5 2.5 0 0 1 5.5 5H18v3M3 7.5V18a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5.5A2.5 2.5 0 0 1 3 7.5zM17 14.5h.01',
   heart: 'M12 20s-7-4.4-9.2-9A5 5 0 0 1 12 6a5 5 0 0 1 9.2 5c-2.2 4.6-9.2 9-9.2 9z',
+  receipt: 'M6 2h12v20l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h4',
+  piggy: 'M5 11a7 6 0 0 1 12-3h2l-1 3a6 6 0 0 1 1 3l2 1v3h-3l-2 3h-3v-2h-3v2H7l-1-3a6 6 0 0 1-1-7zM9 9h3',
+  cart: 'M3 4h2l2.5 11h10L20 7H6.5M9 20h.01M17 20h.01',
+  arrowIn: 'M12 4v12M7 11l5 5 5-5M5 20h14',
 };
 
 export function icon(name, attrs = {}) {
@@ -190,14 +194,26 @@ export function confirmDialog({ title, message, confirmLabel = 'Confirm', danger
 // ---------- Toasts ----------
 
 let toastHost;
-export function toast(message, kind = 'info', ms = 3800) {
+/**
+ * Shows a short message. With `action` ({ label, run }) it gets a button, e.g. Undo,
+ * and stays up a little longer so there's time to tap it.
+ */
+export function toast(message, kind = 'info', ms = 3800, action = null) {
   if (!toastHost || !toastHost.isConnected) {
     toastHost = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
     document.body.append(toastHost);
   }
-  const el = h('div', { class: ['toast', kind === 'error' && 'error'] }, message);
+  const button = action ? h('button', {
+    type: 'button',
+    class: 'toast-action',
+    onclick: () => {
+      el.remove();
+      action.run();
+    },
+  }, action.label) : null;
+  const el = h('div', { class: ['toast', kind === 'error' && 'error', action && 'has-action'] }, h('span', message), button);
   toastHost.append(el);
-  setTimeout(() => el.remove(), ms);
+  setTimeout(() => el.remove(), action ? Math.max(ms, 7000) : ms);
 }
 
 // ---------- Form helpers ----------
