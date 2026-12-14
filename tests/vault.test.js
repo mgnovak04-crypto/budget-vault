@@ -309,3 +309,17 @@ test('a save from an older app version on the other device doesn\'t lose the pay
   assert.deepEqual(ids(saved.transactions), ['t1', 'there']);
   session.lock();
 });
+
+test('a change gives new records every field, and keeps the data object the page holds', async () => {
+  const env = await setup();
+  const session = env.open();
+  const held = session.data;
+  session.update((d) => { d.bills.push({ id: 'b1', name: 'Rent', amount: 100, frequency: 'monthly', dueDay: 1 }); });
+  assert.equal(session.data, held, 'same object');
+  assert.deepEqual(held.bills[0].payments, []);
+  assert.deepEqual(held.bills[0].aliases, []);
+  assert.deepEqual(held.bills[0].paid, {});
+  session.update((d) => { d.budgets.groceries = 5000; });
+  assert.equal(held.budgets.groceries, 5000);
+  session.lock();
+});

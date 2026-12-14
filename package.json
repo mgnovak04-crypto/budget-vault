@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "node tests/run-node.mjs",
-    "configure": "node scripts/configure.mjs"
+    "configure": "node scripts/configure.mjs",
+    "e2e": "node tests/e2e/run.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -1,0 +1,141 @@
+import { test, assert } from './harness.js';
+import {
+  buildImport, applyImport, undoImport, retarget, importChoices, choiceOf, billMonthFor, namesMatch, bankTextKey,
+} from '../app/js/bankimport.js';
+import { createEmptyData, normalizeData } from '../app/js/store.js';
+
+// A Norwegian-style bank account export: date, text, amount (negative = money out).
+const MAPPING = { hasHeader: false, date: 0, description: 1, amount: 2, debit: -1, credit: -1, dateFormat: 'DMY', signMode: 'negative-is-spending' };
+let counter = 0;
+const makeId = () => `n${(counter += 1)}`;
+
+function budget() {
+  const data = createEmptyData();
+  data.incomes.push({ id: 'pay', name: 'Salary', amount: 32000_00, frequency: 'monthly', payDay: 15 });
+  data.bills.push(
+    { id: 'rent', name: 'Rent', amount: 12000_00, frequency: 'monthly', dueDay: 1, categoryId: 'housing' },
+    { id: 'power', name: 'Fjordkraft', amount: 1500_00, frequency: 'monthly', dueDay: 20, categoryId: 'utilities' },
+  );
+  data.debts.push({ id: 'visa', name: 'Visa card', kind: 'credit_card', balance: 20000_00, apr: 22.9, minPayment: 1500_00, dueDay: 10 });
+  data.goals.push({ id: 'buffer', name: 'Buffer', kind: 'emergency', target: 50000_00, monthly: 1000_00 });
+  return normalizeData(data);
+}
+const find = (proposals, text) => proposals.find((p) => p.note.includes(text));
+
+test('names match whole words, not parts of other words', () => {
+  assert.ok(namesMatch('Netflix', 'NETFLIX.COM 1234'));
+  assert.ok(namesMatch('Spotify', 'SPOTIFYAB STOCKHOLM'));
+  assert.ok(namesMatch('Fjordkraft', 'Fjordkraft AS strøm'));
+  assert.ok(namesMatch('husleie oslo', 'HUSLEIE OSLO EIENDOM DES'));
+  assert.ok(!namesMatch('Rent', 'CURRENT ACCOUNT FEE'));
+  assert.ok(!namesMatch('Car insurance', 'CAR WASH'));
+  assert.equal(bankTextKey('HUSLEIE 12/26 Oslo Eiendom AS ref 99'), 'husleie oslo eiendom as');
+});
+
+test('a bill payment is for the month whose due date is nearest', () => {
+  const rent = budget().bills[0];
+  assert.equal(billMonthFor(rent, '2026-11-30'), '2026-12');
+  assert.equal(billMonthFor(rent, '2026-12-02'), '2026-12');
+  assert.equal(billMonthFor(rent, '2026-12-14'), '2026-12');
+  assert.equal(billMonthFor(rent, '2026-12-20'), '2027-01');
+});
+
+test('statement rows become spending, bill payments, debt payments and savings', () => {
+  const data = budget();
+  const rows = [
+    ['01.12.2026', 'REMA 1000 GRUNERLOKKA', '-345,50'],
+    ['30.11.2026', 'HUSLEIE OSLO EIENDOM', '-12000,00'], // rent, by amount
+    ['19.12.2026', 'Fjordkraft AS', '-1623,40'], // by name, a different amount
+    ['10.12.2026', 'VISA BETALING', '-1500,00'], // the only card: a payment to it
+    ['15.12.2026', 'LØNN ACME AS', '32000,00'], // regular pay
+    ['16.12.2026', 'Overføring til Buffer', '-1000,00'], // savings goal
+    ['17.12.2026', 'Overføring egne kontoer', '-500,00'], // a plain transfer
+  ];
+  const p = buildImport(rows, MAPPING, data);
+  assert.equal(find(p, 'REMA').action, 'expense');
+  assert.equal(find(p, 'REMA').categoryId, 'groceries');
+  assert.deepEqual([find(p, 'HUSLEIE').action, find(p, 'HUSLEIE').targetId, find(p, 'HUSLEIE').month, find(p, 'HUSLEIE').include], ['bill', 'rent', '2026-12', true]);
+  assert.ok(/Marks Rent paid for December 2026 \(same amount\)/.test(find(p, 'HUSLEIE').reason));
+  assert.deepEqual([find(p, 'Fjordkraft').action, find(p, 'Fjordkraft').month], ['bill', '2026-12']);
+  assert.deepEqual([find(p, 'VISA').action, find(p, 'VISA').targetId], ['debt', 'visa']);
+  assert.equal(find(p, 'LØNN').include, false);
+  assert.deepEqual([find(p, 'Buffer').action, find(p, 'Buffer').targetId, find(p, 'Buffer').include], ['saving', 'buffer', true]);
+  assert.equal(find(p, 'egne kontoer').include, false);
+
+  const receipt = applyImport(data, p, makeId);
+  assert.deepEqual(receipt.counts, { expense: 1, income: 0, bill: 2, debt: 1, saving: 1 });
+  assert.equal(data.transactions.length, 1, 'only the spending becomes a transaction');
+  assert.deepEqual(data.bills[0].paid, { '2026-12': true });
+  assert.deepEqual(data.bills[0].payments, [{ month: '2026-12', date: '2026-11-30', amount: 12000_00 }]);
+  assert.deepEqual(data.bills[1].payments, [{ month: '2026-12', date: '2026-12-19', amount: 1623_40 }]);
+  assert.equal(data.debts[0].balance, 18500_00);
+  assert.equal(data.debts[0].payments.length, 1);
+  assert.equal(data.goals[0].contributions[0].amount, 1000_00);
+  // Matched by amount and by "the only card": the bank's text is remembered for next time.
+  assert.deepEqual(data.bills[0].aliases, ['husleie oslo eiendom']);
+  assert.deepEqual(data.debts[0].aliases, ['visa betaling']);
+  assert.deepEqual(data.bills[1].aliases, [], 'already matched by name');
+
+  // Importing the same file again proposes nothing new.
+  const again = buildImport(rows, MAPPING, normalizeData(data));
+  assert.deepEqual(again.filter((x) => x.include).map((x) => x.note), [], again.map((x) => `${x.note}: ${x.reason}`).join('; '));
+
+  undoImport(data, receipt);
+  const clean = budget();
+  assert.deepEqual(data.transactions, clean.transactions);
+  assert.deepEqual(data.bills.map((b) => [b.paid, b.payments]), clean.bills.map((b) => [b.paid, b.payments]));
+  assert.equal(data.debts[0].balance, 20000_00);
+  assert.deepEqual(data.goals[0].contributions, []);
+});
+
+test('a learned bank text matches next time, even at a new amount', () => {
+  const data = budget();
+  data.bills[0].aliases = ['husleie oslo eiendom'];
+  const [p] = buildImport([['01.01.2027', 'HUSLEIE OSLO EIENDOM JAN', '-12500,00']], MAPPING, data);
+  assert.deepEqual([p.action, p.targetId, p.month, p.matchedBy], ['bill', 'rent', '2027-01', 'alias']);
+});
+
+test('the bank\'s date and amount replace a quick "Mark paid", but not an exact repeat', () => {
+  const data = budget();
+  data.bills[1].paid = { '2026-12': true };
+  data.bills[1].payments = [{ month: '2026-12', date: '2026-12-14', amount: 1500_00 }];
+  const [p] = buildImport([['19.12.2026', 'Fjordkraft AS', '-1623,40']], MAPPING, data);
+  assert.equal(p.include, true);
+  assert.ok(/already marked paid|is marked paid/.test(p.reason), p.reason);
+  const receipt = applyImport(data, [p], makeId);
+  assert.deepEqual(data.bills[1].payments, [{ month: '2026-12', date: '2026-12-19', amount: 1623_40 }]);
+  undoImport(data, receipt);
+  assert.deepEqual(data.bills[1].payments, [{ month: '2026-12', date: '2026-12-14', amount: 1500_00 }], 'undo restores the earlier record');
+  assert.deepEqual(data.bills[1].paid, { '2026-12': true });
+
+  data.bills[1].payments = [{ month: '2026-12', date: '2026-12-18', amount: 1623_40 }];
+  const [repeat] = buildImport([['19.12.2026', 'Fjordkraft AS', '-1623,40']], MAPPING, data);
+  assert.equal(repeat.include, false);
+});
+
+test('choosing what a row is, by hand, also teaches the next import', () => {
+  const data = budget();
+  const [p] = buildImport([['05.12.2026', 'SIO BOLIG', '-4200,00']], MAPPING, data);
+  assert.equal(p.action, 'expense');
+  const choices = importChoices(p, data).map(([value]) => value);
+  assert.deepEqual(choices, ['expense', 'bill:rent', 'bill:power', 'debt:visa', 'saving:buffer']);
+  retarget(p, 'bill:rent', data);
+  assert.deepEqual([choiceOf(p), p.month, p.include, p.matchedBy], ['bill:rent', '2026-12', true, 'user']);
+  applyImport(data, [p], makeId);
+  assert.deepEqual(data.bills[0].aliases, ['sio bolig']);
+  retarget(p, 'expense', data);
+  assert.deepEqual([p.action, p.targetId, p.month], ['expense', null, null]);
+  // Incoming money can only be income or taken from savings.
+  const [inflow] = buildImport([['05.12.2026', 'Gave fra mormor', '500,00']], MAPPING, data);
+  assert.deepEqual(importChoices(inflow, data).map(([value]) => value), ['income', 'saving:buffer']);
+});
+
+test('two payments of a twice-a-month bill in one import add up', () => {
+  const data = budget();
+  data.bills.push(normalizeData({ bills: [{ id: 'gym', name: 'SATS', amount: 300_00, frequency: 'semimonthly', dueDay: 1, categoryId: 'personal' }] }).bills[0]);
+  const p = buildImport([['01.12.2026', 'SATS NORGE', '-300,00'], ['16.12.2026', 'SATS NORGE', '-300,00']], MAPPING, data);
+  assert.deepEqual(p.map((x) => [x.action, x.targetId, x.month]), [['bill', 'gym', '2026-12'], ['bill', 'gym', '2026-12']]);
+  applyImport(data, p, makeId);
+  const gym = data.bills.find((b) => b.id === 'gym');
+  assert.deepEqual(gym.payments, [{ month: '2026-12', date: '2026-12-16', amount: 600_00 }]);
+});

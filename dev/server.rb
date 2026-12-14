@@ -2,6 +2,8 @@
 #
 #   ruby dev/server.rb            # then open http://localhost:8787
 #   ruby dev/server.rb --reset    # start with an empty mock database
+#   PORT=9000 MOCK_DB=/tmp/x.json ruby dev/server.rb   # another port and database file
+#                                                       # (the click-through test uses this)
 #
 # Serves the app and imitates the small part of Supabase it uses (email-code
 # sign-in and the encrypted `vaults` table), so you can try everything without
@@ -21,7 +23,7 @@ require 'digest'
 ROOT = File.expand_path('..', __dir__)
 APP_DIR = File.join(ROOT, 'app')
 TESTS_DIR = File.join(ROOT, 'tests')
-DB_FILE = File.join(__dir__, '.mock-db.json')
+DB_FILE = ENV['MOCK_DB'] || File.join(__dir__, '.mock-db.json')
 PORT = (ENV['PORT'] || 8787).to_i
 API_KEY = 'sb_publishable_local-dev-only'
 

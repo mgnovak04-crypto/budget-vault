@@ -90,3 +90,25 @@ export function meter(fraction, { done = false } = {}) {
 }
 
 export const DISCLAIMER = 'Budget Vault is an educational planning tool, not financial advice. Check important decisions with a qualified professional.';
+
+/**
+ * The bank-statement texts an import learned for a bill, debt or goal (it matches them
+ * next time), each with a button to forget it. Edits `list` in place.
+ */
+export function learnedTexts(list) {
+  const host = h('div', { class: 'learned' });
+  const render = () => {
+    host.replaceChildren(...(list.length ? [
+      h('span', { class: 'field-label' }, 'Bank imports also recognize'),
+      h('div', { class: 'chips' }, list.map((text, i) => h('span', { class: 'chip chip-static' }, text,
+        h('button', {
+          type: 'button',
+          class: 'chip-x',
+          'aria-label': `Forget "${text}"`,
+          onclick: () => { list.splice(i, 1); render(); },
+        }, icon('x'))))),
+    ] : []));
+  };
+  render();
+  return host;
+}

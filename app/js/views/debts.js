@@ -2,7 +2,7 @@ import { h, icon, modal, field, input, moneyInput, select, errorText, toast, con
 import { money, parseMoney, centsToInput, dateLabel, percent } from '../format.js';
 import { debtStats, monthlyInterest, paymentsIn, monthOf } from '../finance.js';
 import { DEBT_KINDS, uid, applyEdits } from '../store.js';
-import { card, stat, empty, addButton, meter, DAY_OPTIONS, ordinal, callout } from './common.js';
+import { card, stat, empty, addButton, meter, DAY_OPTIONS, ordinal, callout, learnedTexts } from './common.js';
 import { debtPaymentDialog, deleteDebtPayment } from './activity.js';
 
 const KIND_OPTIONS = Object.entries(DEBT_KINDS);
@@ -16,6 +16,7 @@ export function debtDialog(ctx, existing) {
   const apr = input({ name: 'apr', inputmode: 'decimal', placeholder: 'e.g. 24.99', value: item.apr === '' ? '' : String(item.apr) });
   const minPayment = moneyInput({ name: 'minimum', required: true, value: item.minPayment != null ? centsToInput(item.minPayment) : '' });
   const dueDay = select(DAY_OPTIONS, String(item.dueDay));
+  const aliases = [...(item.aliases || [])];
   const warning = h('div');
   const check = () => {
     const b = parseMoney(balance.value) || 0;
@@ -38,6 +39,7 @@ export function debtDialog(ctx, existing) {
       field('Minimum monthly payment', minPayment),
       field('Payment due day', dueDay)),
     warning,
+    learnedTexts(aliases),
     error,
     h('div', { class: 'modal-actions' },
       existing ? h('button', {
@@ -75,6 +77,7 @@ export function debtDialog(ctx, existing) {
       minPayment: m,
       dueDay: Number(dueDay.value),
       payments: existing?.payments || [],
+      aliases,
     };
     ctx.update((d) => {
       const i = d.debts.findIndex((x) => x.id === record.id);

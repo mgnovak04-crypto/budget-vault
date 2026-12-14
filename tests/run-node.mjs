@@ -3,6 +3,8 @@ import { run } from './harness.js';
 import './store.test.js';
 import './finance.test.js';
 import './csv.test.js';
+import './bankimport.test.js';
+import './calendar.test.js';
 import './crypto.test.js';
 import './supabase.test.js';
 import './merge.test.js';

@@ -287,7 +287,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
     padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
   }
   .page {
-    padding: 16px max(16px, env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    padding: 16px max(16px, env(safe-area-inset-right)) calc(150px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
   .dev-callout { margin: 16px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
   .tabbar {
@@ -619,6 +619,68 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .kpis-compact .stat-value { font-size: 1.15rem; font-size: clamp(0.95rem, 10cqi, 1.15rem); }
 .paid-cell { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .link-text { color: var(--link); font-size: 0.88rem; }
+/* Adding a transaction: the amount first and large, then one-tap choices. */
+.input-hero { font-size: 1.9rem; font-weight: 650; min-height: 58px; text-align: center; letter-spacing: -0.01em; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.chip {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip:hover { background: var(--surface-2); }
+.chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--link); font-weight: 600; }
+.chip-pick { border-style: dashed; }
+.chip-static { display: inline-flex; align-items: center; gap: 2px; padding-right: 4px; cursor: default; }
+.chip-static:hover { background: var(--surface); }
+.chip-x { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.chip-x:hover { background: var(--surface-2); color: var(--ink); }
+.chip-x svg { width: 14px; height: 14px; }
+.learned:empty { display: none; }
+.date-row { flex-wrap: wrap; gap: 8px; }
+.date-row .chips { margin: 0; }
+.date-row .input { width: auto; flex: 1; min-width: 150px; }
+.quick-add .callout .btn { margin-top: 8px; }
+@media (pointer: coarse) { .chip { min-height: 38px; } }
+
+/* Add-expense button on phones, above the tab bar. */
+.fab { display: none; }
+@media (max-width: 860px) {
+  .fab {
+    position: fixed;
+    right: max(16px, env(safe-area-inset-right));
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    z-index: 31;
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-ink);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    cursor: pointer;
+  }
+  .fab svg { width: 26px; height: 26px; }
+  .fab:active { background: var(--accent-hover); }
+  .shell.nav-open .fab { display: none; }
+}
+@media print { .fab { display: none !important; } }
+
+.import-summary { font-size: 1rem; }
+.import-as { display: flex; flex-wrap: wrap; gap: 6px; }
+.import-as .select { width: auto; min-width: 150px; max-width: 100%; }
+@media (max-width: 640px) { .import-as .select { flex: 1 1 100%; } }
 
 /* Until payday, inside the dashboard's hero. */
 .payday {
@@ -906,7 +968,7 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
   .toasts {
     left: max(16px, env(safe-area-inset-left));
     right: max(16px, env(safe-area-inset-right));
-    bottom: calc(68px + env(safe-area-inset-bottom));
+    bottom: calc(136px + env(safe-area-inset-bottom)); /* above the tab bar and the add button */
     align-items: flex-end;
   }
 }

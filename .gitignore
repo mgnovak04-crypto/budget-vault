@@ -7,3 +7,4 @@ node_modules/
 # Local-only files
 dev/.mock-db.json
 tools/
+tests/e2e/output/

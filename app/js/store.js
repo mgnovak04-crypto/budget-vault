@@ -121,6 +121,19 @@ function arrayOf(value, mapper, limit = 100_000) {
   }
   return out;
 }
+/**
+ * Bank-statement texts learned for a bill, debt or goal (see csv.js merchantKey), so
+ * the next import recognizes a payment whose text doesn't contain its name.
+ */
+function aliases(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value.slice(0, 50)) {
+    const alias = typeof item === 'string' ? item.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+    if (alias && !out.includes(alias)) out.push(alias);
+  }
+  return out.slice(-10);
+}
 function dedupeIds(list) {
   const seen = new Set();
   for (const item of list) {
@@ -222,6 +235,7 @@ export function normalizeData(raw) {
       autopay: b.autopay === true,
       paid,
       payments: [...payments.values()],
+      aliases: aliases(b.aliases),
     };
   }, 500));
 
@@ -240,6 +254,7 @@ export function normalizeData(raw) {
         const date = isoDate(p.date);
         return date ? { id: id(p.id), date, amount: cents(p.amount, { min: 0 }), note: text(p.note, 100) } : null;
       }, 5000)),
+      aliases: aliases(d.aliases),
     };
   }, 200));
 
@@ -254,6 +269,7 @@ export function normalizeData(raw) {
       const date = isoDate(c.date);
       return date ? { id: id(c.id), date, amount: cents(c.amount) } : null;
     }, 5000)),
+    aliases: aliases(g.aliases),
   }), 100));
 
   if (src.budgets && typeof src.budgets === 'object') {
