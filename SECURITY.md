@@ -17,6 +17,7 @@ the hosting provider, not the database, and not whoever runs the deployment.
 | Offline app files | A service worker serves the app's own files (page, scripts, styles, icons) from a cache so the app opens offline. It never sees your data or your requests to the server, and never adds anything to the cache itself; the page saves only files from the exact version it is running. Trusted Types still blocks everything except one policy, which accepts only the service worker's own address. |
 | Browser hardening | Strict Content Security Policy (only this site's own scripts, network access only to your Supabase project, no inline scripts or `eval`), Trusted Types enforced, no third-party JavaScript, no analytics or trackers, no cookies, `no-referrer`, and the app refuses to run inside frames. |
 | Sessions | Kept for the browser tab only, unless you choose "remember this device" (then up to 30 days). The vault auto-locks after inactivity (5-60 minutes) and wipes keys and data from memory. |
+| Bill reminders (optional) | Each device that turns them on gets its own random key, kept on that device (IndexedDB, not extractable) and inside your encrypted vault, so your other devices can prepare its reminders too. Every reminder is encrypted with that key (AES-256-GCM) before it leaves your device, then sent through the browser's push service with standard Web Push encryption. The service worker decrypts it on arrival. |
 | Exports | CSV exports guard against spreadsheet formula injection. Readable exports, and the calendar file of bills and paydays, are clearly marked as unencrypted. |
 
 ## What the server can see
@@ -25,6 +26,11 @@ Supabase stores your **email address** (needed to send sign-in links), standard
 authentication metadata (sign-in times and IP addresses in its logs), the **size**
 of your encrypted vault, and **when** it changes. It cannot see amounts, names,
 categories, debts, or anything else inside the vault.
+
+If you turn on bill reminders, it also stores each device's push address (at Apple,
+Google or Mozilla) and **when** each reminder is due, which shows roughly when your
+bills and paydays fall, but not what they are or how much. The push services see
+only that a notification was sent to that device.
 
 ## Limits worth knowing
 

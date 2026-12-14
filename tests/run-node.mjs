@@ -9,6 +9,8 @@ import './crypto.test.js';
 import './supabase.test.js';
 import './merge.test.js';
 import './device.test.js';
+import './reminders.test.js';
+import './webpush.test.js';
 import './vault.test.js';
 
 const result = await run(({ name, ok, error, ms }) => {
