@@ -264,15 +264,51 @@ export function monthSummary(data, key, todayIso) {
   };
 }
 
+/**
+ * What a category with carry-over on brings into month `key`: each month from the one
+ * carry-over started in up to the month before, its budget minus what was spent. Money
+ * left over adds to the next month; overspending takes from it, like an envelope.
+ * `spentIn(month)` gives that category's spending in a month.
+ */
+export function carriedInto(start, budget, key, spentIn) {
+  if (!start || !budget || key <= start) return 0;
+  let carried = 0;
+  // At most 10 years back, so a forgotten setting can't make this slow.
+  for (let m = start < addMonths(key, -120) ? addMonths(key, -120) : start; m < key; m = addMonths(m, 1)) {
+    carried += budget - spentIn(m);
+  }
+  return carried;
+}
+
+/**
+ * Each category's budget for a month. `carried` is what carry-over brings in (0 when
+ * it's off), `available` the budget plus that, and `left` what remains after spending.
+ */
 export function budgetRows(data, key, todayIso) {
-  const spent = spendingByCategory(data.transactions, key);
+  const byMonth = new Map(); // "YYYY-MM|category" -> spent
+  for (const t of data.transactions) {
+    if (t.type !== 'expense') continue;
+    const k = `${t.date.slice(0, 7)}|${t.categoryId}`;
+    byMonth.set(k, (byMonth.get(k) || 0) + t.amount);
+  }
   const avg = categoryAverages(data.transactions, { endMonth: addMonths(monthOf(todayIso), -1), months: 3 });
-  return data.categories.map((category) => ({
-    category,
-    budget: data.budgets[category.id] || 0,
-    spent: spent[category.id] || 0,
-    avg3: avg.byCategory[category.id] || 0,
-  }));
+  const rollover = data.rollover || {};
+  return data.categories.map((category) => {
+    const budget = data.budgets[category.id] || 0;
+    const spent = byMonth.get(`${key}|${category.id}`) || 0;
+    const carried = carriedInto(rollover[category.id], budget, key, (m) => byMonth.get(`${m}|${category.id}`) || 0);
+    const available = budget + carried;
+    return {
+      category,
+      budget,
+      rollover: Boolean(budget && rollover[category.id]),
+      carried,
+      available,
+      left: available - spent,
+      spent,
+      avg3: avg.byCategory[category.id] || 0,
+    };
+  });
 }
 
 // ---------- Debt payoff planner ----------
@@ -285,7 +321,7 @@ export function budgetRows(data, key, todayIso) {
  * In avalanche/snowball the total monthly payment stays the same, so when a debt
  * is paid off its minimum "rolls over" to the next target.
  */
-export function simulatePayoff(debts, { strategy = 'avalanche', extra = 0, maxMonths = 600 } = {}) {
+export function simulatePayoff(debts, { strategy = 'avalanche', extra = 0, order: chosenOrder = [], maxMonths = 600 } = {}) {
   const items = debts
     .filter((d) => d.balance > 0)
     .map((d) => ({
@@ -314,6 +350,11 @@ export function simulatePayoff(debts, { strategy = 'avalanche', extra = 0, maxMo
   const order = [...items].sort(strategy === 'snowball'
     ? (a, b) => a.balance - b.balance || b.apr - a.apr
     : (a, b) => b.apr - a.apr || a.balance - b.balance);
+  if (strategy === 'custom') {
+    // Your order first; debts it doesn't list yet follow, highest interest first.
+    const rank = (d) => { const i = chosenOrder.indexOf(d.id); return i < 0 ? Infinity : i; };
+    order.sort((a, b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));
+  }
   result.order = order.map((d) => d.id);
   const budget = sum(items, (d) => d.min) + result.extra;
 
@@ -369,8 +410,9 @@ export function simulatePayoff(debts, { strategy = 'avalanche', extra = 0, maxMo
  * meaningful amount (at least a quarter of one month's debt payments - so the
  * rule works in any currency), otherwise snowball for its quicker wins.
  */
-export function comparePayoff(debts, extra) {
+export function comparePayoff(debts, extra, order = []) {
   const avalanche = simulatePayoff(debts, { strategy: 'avalanche', extra });
+  const custom = simulatePayoff(debts, { strategy: 'custom', extra, order });
   const snowball = simulatePayoff(debts, { strategy: 'snowball', extra });
   const minimum = simulatePayoff(debts, { strategy: 'minimum' });
   const active = debts.filter((d) => d.balance > 0);
@@ -394,6 +436,7 @@ export function comparePayoff(debts, extra) {
   return {
     avalanche,
     snowball,
+    custom,
     minimum,
     recommended,
     reason,
@@ -415,11 +458,11 @@ function niceAmount(cents) {
  * steps scale with your current monthly payment (10%, 25%, 50%, 100% more), so
  * they make sense in kroner, dollars or euros alike.
  */
-export function extraScenarios(debts, strategy, baseExtra, steps) {
+export function extraScenarios(debts, strategy, baseExtra, steps, order = []) {
   const budget = sum(debts.filter((d) => d.balance > 0), (d) => d.minPayment) + baseExtra;
   const adds = steps || [...new Set([0, ...[0.1, 0.25, 0.5, 1].map((f) => niceAmount(budget * f))])];
   return adds.map((add) => {
-    const sim = simulatePayoff(debts, { strategy, extra: baseExtra + add });
+    const sim = simulatePayoff(debts, { strategy, extra: baseExtra + add, order });
     return { add, extra: baseExtra + add, months: sim.months, feasible: sim.feasible, totalInterest: sim.totalInterest };
   });
 }
@@ -679,7 +722,7 @@ export function moneyActivity(data, { from = '0000-01-01', to = '9999-12-31' } =
   const out = [];
   const inRange = (iso) => iso >= from && iso <= to;
   for (const t of data.transactions) {
-    if (inRange(t.date)) out.push({ kind: t.type, key: `t-${t.id}`, id: t.id, date: t.date, amount: t.amount, title: t.note, categoryId: t.categoryId, note: '' });
+    if (inRange(t.date)) out.push({ kind: t.type, key: `t-${t.id}`, id: t.id, date: t.date, amount: t.amount, title: t.note, categoryId: t.categoryId, note: '', split: Boolean(t.splitId) });
   }
   for (const bill of data.bills) {
     for (const month of Object.keys(bill.paid)) {
@@ -1166,10 +1209,10 @@ export function insights(data, todayIso, { money, date = (iso) => iso }) {
     }
   }
 
-  const rows = budgetRows(data, key, todayIso).filter((r) => r.budget > 0 && r.spent > r.budget)
-    .sort((a, b) => (b.spent - b.budget) - (a.spent - a.budget));
+  const rows = budgetRows(data, key, todayIso).filter((r) => r.budget > 0 && r.left < 0)
+    .sort((a, b) => a.left - b.left);
   for (const r of rows.slice(0, 3)) {
-    out.push({ level: 'warning', title: `${r.category.name} is ${money(r.spent - r.budget)} over budget`, detail: `Spent ${money(r.spent)} of ${money(r.budget)} this month.` });
+    out.push({ level: 'warning', title: `${r.category.name} is ${money(-r.left)} over budget`, detail: `Spent ${money(r.spent)} of ${money(r.available)} this month${r.carried ? ', including what carried over' : ''}.` });
   }
 
   if (s.hasProjection) {

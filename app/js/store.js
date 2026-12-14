@@ -54,7 +54,7 @@ export function createEmptyData(now = new Date()) {
       currency: 'USD',
       locale: 'auto',
       autoLockMinutes: 15,
-      payoff: { strategy: 'avalanche', extra: 0 },
+      payoff: { strategy: 'avalanche', extra: 0, order: [] },
       forecast: { method: 'seasonal', inflationPct: 3, raisePct: 0 },
     },
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
@@ -63,6 +63,7 @@ export function createEmptyData(now = new Date()) {
     bills: [],
     debts: [],
     budgets: {},
+    rollover: {}, // category id -> the month carry-over started ("YYYY-MM")
     goals: [],
     plans: {},
     events: [],
@@ -157,8 +158,12 @@ export function normalizeData(raw) {
   data.settings.autoLockMinutes = oneOf(Number(settings.autoLockMinutes), AUTO_LOCK_CHOICES, 15);
   const payoff = settings.payoff && typeof settings.payoff === 'object' ? settings.payoff : {};
   data.settings.payoff = {
-    strategy: oneOf(payoff.strategy, ['avalanche', 'snowball'], 'avalanche'),
+    strategy: oneOf(payoff.strategy, ['avalanche', 'snowball', 'custom'], 'avalanche'),
     extra: cents(payoff.extra, { min: 0 }),
+    // Your own payoff order (debt ids, first is paid first), for the "custom" strategy.
+    order: Array.isArray(payoff.order)
+      ? [...new Set(payoff.order.filter((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(x)))].slice(0, 200)
+      : [],
   };
   const forecast = settings.forecast && typeof settings.forecast === 'object' ? settings.forecast : {};
   data.settings.forecast = {
@@ -188,7 +193,7 @@ export function normalizeData(raw) {
     const date = isoDate(t.date);
     if (!date) return null;
     const type = oneOf(t.type, ['expense', 'income'], 'expense');
-    return {
+    const record = {
       id: id(t.id),
       date,
       type,
@@ -196,6 +201,9 @@ export function normalizeData(raw) {
       categoryId: type === 'income' ? 'income' : cat(t.categoryId),
       note: text(t.note, 140),
     };
+    // The parts of one purchase split across categories share a splitId.
+    if (type === 'expense' && typeof t.splitId === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(t.splitId)) record.splitId = t.splitId;
+    return record;
   }));
 
   // payDay (1-31, 0 = not set) places monthly and twice-a-month pay; payDate is any
@@ -278,6 +286,12 @@ export function normalizeData(raw) {
         const amount = cents(v, { min: 0 });
         if (amount > 0) data.budgets[k] = amount;
       }
+    }
+  }
+
+  if (src.rollover && typeof src.rollover === 'object') {
+    for (const [k, v] of Object.entries(src.rollover)) {
+      if (data.budgets[k] && typeof v === 'string' && MONTH.test(v)) data.rollover[k] = v;
     }
   }
 

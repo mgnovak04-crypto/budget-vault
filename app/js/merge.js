@@ -47,6 +47,22 @@ export function restoreDroppedFields(mine, theirs) {
   for (const [key, list] of Object.entries(theirs)) {
     if (Array.isArray(list) && Array.isArray(mine[key])) out[key] = restoreRecords(mine[key], list);
   }
+  // Whole sections (like carry-over) and settings it doesn't know yet.
+  for (const [key, value] of Object.entries(mine)) {
+    if (key !== '__proto__' && !(key in theirs)) out[key] = value;
+  }
+  if (isObject(mine.settings) && isObject(theirs.settings)) {
+    out.settings = { ...theirs.settings };
+    for (const [key, value] of Object.entries(mine.settings)) {
+      if (key === '__proto__') continue;
+      if (!(key in theirs.settings)) out.settings[key] = value;
+      else if (isObject(value) && isObject(theirs.settings[key])) {
+        const section = { ...theirs.settings[key] };
+        for (const [k, v] of Object.entries(value)) if (k !== '__proto__' && !(k in section)) section[k] = v;
+        out.settings[key] = section;
+      }
+    }
+  }
   return out;
 }
 

@@ -263,3 +263,20 @@ test('restoring dropped fields leaves deliberate changes and new records alone',
   const theirs = { incomes: [{ id: 'a', payDay: 0, amount: 2 }, { id: 'b', amount: 3 }], budgets: {} };
   assert.deepEqual(restoreDroppedFields(mine, theirs), theirs);
 });
+
+test('a save from an older version keeps carry-over and your payoff order', () => {
+  const b = base();
+  b.budgets = { groceries: 4000_00 };
+  b.rollover = { groceries: '2026-11' };
+  b.settings = { ...createEmptyData().settings, payoff: { strategy: 'custom', extra: 0, order: ['x', 'y'] } };
+  const synced = normalizeData(b);
+  const old = copy(synced);
+  delete old.rollover;
+  delete old.settings.payoff.order;
+  old.settings.payoff.strategy = 'snowball'; // an older version can't show "custom"
+  old.transactions.push(tx('t9', 700));
+  const merged = normalizeData(mergeData(synced, synced, normalizeData(restoreDroppedFields(synced, old))));
+  assert.deepEqual(merged.rollover, { groceries: '2026-11' });
+  assert.deepEqual(merged.settings.payoff.order, ['x', 'y']);
+  assert.ok(merged.transactions.some((t) => t.id === 't9'));
+});

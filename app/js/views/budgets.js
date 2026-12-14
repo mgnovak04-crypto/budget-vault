@@ -1,6 +1,6 @@
 import { h, icon, moneyInput, toast, confirmDialog } from '../dom.js';
 import { money, parseMoney, centsToInput, monthLabel } from '../format.js';
-import { monthSummary, budgetRows } from '../finance.js';
+import { monthSummary, budgetRows, monthOf } from '../finance.js';
 import { card, stat, meter } from './common.js';
 
 function roundUpTo(cents, step) {
@@ -26,7 +26,8 @@ export function budgetsView(ctx) {
 
   const tableRows = rows.map((r) => {
     const leftCell = h('td', { class: 'r' });
-    const meterCell = h('td', { style: { minWidth: '120px' } });
+    const meterCell = h('td', { class: 'hide-phone', style: { minWidth: '120px' } });
+    const carryHost = h('div');
     const budgetInput = moneyInput({
       class: 'input input-money input-sm input-inline',
       value: r.budget ? centsToInput(r.budget) : '',
@@ -34,16 +35,40 @@ export function budgetsView(ctx) {
       'aria-label': `Monthly budget for ${r.category.name}`,
     });
     const refreshRow = () => {
-      const budget = data.budgets[r.category.id] || 0;
-      if (!budget) {
+      const now = budgetRows(ctx.data, month, today).find((x) => x.category.id === r.category.id) || r;
+      renderCarry(now);
+      if (!now.budget) {
         leftCell.replaceChildren(h('span', { class: 'muted' }, '—'));
         meterCell.replaceChildren();
         return;
       }
-      const left = budget - r.spent;
-      leftCell.replaceChildren(h('span', { class: ['num', left < 0 ? 'neg' : ''] }, left < 0 ? `${money(-left)} over` : money(left)));
-      meterCell.replaceChildren(meter(r.spent / budget));
+      leftCell.replaceChildren(...[
+        h('span', { class: ['num', now.left < 0 ? 'neg' : ''] }, now.left < 0 ? `${money(-now.left)} over` : money(now.left)),
+        now.carried ? h('div', { class: 'tiny muted' }, now.carried > 0 ? `incl. ${money(now.carried)} carried over` : `${money(-now.carried)} overspent before`) : null,
+      ].filter(Boolean));
+      meterCell.replaceChildren(meter(now.available > 0 ? now.spent / now.available : 1));
     };
+    // Carry-over: what's left in this category moves to next month, like an envelope.
+    function renderCarry(now) {
+      if (!now.budget) { carryHost.replaceChildren(); return; }
+      const box = h('input', {
+        type: 'checkbox',
+        checked: now.rollover,
+        'aria-label': `Carry over what's left of ${r.category.name} each month`,
+        onchange: () => {
+          const on = box.checked;
+          ctx.update((d) => {
+            if (on) d.rollover[r.category.id] = monthOf(today);
+            else delete d.rollover[r.category.id];
+          }, { rerender: false });
+          refreshRow();
+          toast(on
+            ? `What's left of ${r.category.name} at the end of ${monthLabel(monthOf(today))} carries over to next month.`
+            : `${r.category.name} starts fresh every month again.`);
+        },
+      });
+      carryHost.replaceChildren(h('label', { class: 'check check-sm' }, box, h('span', 'Carry over')));
+    }
     budgetInput.addEventListener('change', () => {
       const cents = parseMoney(budgetInput.value);
       if (budgetInput.value.trim() && (cents === null || cents < 0)) {
@@ -54,7 +79,10 @@ export function budgetsView(ctx) {
       // Update in place (no full re-render) so tabbing to the next field keeps focus.
       ctx.update((d) => {
         if (cents > 0) d.budgets[r.category.id] = cents;
-        else delete d.budgets[r.category.id];
+        else {
+          delete d.budgets[r.category.id];
+          delete d.rollover[r.category.id];
+        }
       }, { rerender: false });
       budgetInput.value = cents > 0 ? centsToInput(cents) : '';
       refreshRow();
@@ -63,12 +91,13 @@ export function budgetsView(ctx) {
     refreshRow();
     return h('tr', {},
       h('td', {}, h('span', { class: 'strong' }, r.category.name), ' ',
-        h('span', { class: 'badge' }, r.category.kind === 'need' ? 'Need' : 'Want')),
+        h('span', { class: 'badge' }, r.category.kind === 'need' ? 'Need' : 'Want'),
+        carryHost),
       h('td', { class: 'r' }, budgetInput),
-      h('td', { class: 'r' }, money(r.spent)),
+      h('td', { class: 'r hide-phone' }, money(r.spent)),
       leftCell,
       meterCell,
-      h('td', { class: 'r muted' }, r.avg3 ? money(r.avg3) : '—'));
+      h('td', { class: 'r muted hide-phone' }, r.avg3 ? money(r.avg3) : '—'));
   });
   renderStats();
 
@@ -91,18 +120,18 @@ export function budgetsView(ctx) {
       confirmLabel: 'Clear budgets',
       danger: true,
     });
-    if (ok) ctx.update((d) => { d.budgets = {}; });
+    if (ok) ctx.update((d) => { d.budgets = {}; d.rollover = {}; });
   };
 
   return h('div', { class: 'stack-lg' },
     statsHost,
-    card(`Monthly budgets · ${monthLabel(month)}`, 'Budgets repeat every month. Type an amount and press Tab or Enter to save it.',
+    card(`Monthly budgets · ${monthLabel(month)}`, 'Budgets repeat every month. Type an amount and press Tab or Enter to save it. Tick "Carry over" to move what\'s left (or overspent) into next month.',
       h('div', { class: 'row', style: { marginBottom: '12px' } },
         h('button', { type: 'button', class: 'btn', onclick: fillFromAverages }, icon('sparkle'), 'Fill empty budgets from my 3-month averages'),
         Object.keys(data.budgets).length ? h('button', { type: 'button', class: 'btn btn-ghost', onclick: clearAll }, 'Clear all') : null),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table budgets-table' },
         h('thead', {}, h('tr', {},
-          h('th', 'Category'), h('th', { class: 'r' }, 'Budget'), h('th', { class: 'r' }, 'Spent'), h('th', { class: 'r' }, 'Left'),
-          h('th', 'Progress'), h('th', { class: 'r' }, '3-mo average'))),
+          h('th', 'Category'), h('th', { class: 'r' }, 'Budget'), h('th', { class: 'r hide-phone' }, 'Spent'), h('th', { class: 'r' }, 'Left'),
+          h('th', { class: 'hide-phone' }, 'Progress'), h('th', { class: 'r hide-phone' }, '3-mo average'))),
         h('tbody', {}, tableRows)))));
 }

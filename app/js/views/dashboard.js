@@ -167,17 +167,19 @@ export function dashboardView(ctx) {
       : empty('Nothing recorded yet.', 'Add expense', () => transactionDialog(ctx)));
 
   // ---- Budgets ----
+  const used = (r) => (r.available > 0 ? r.spent / r.available : Infinity);
   const rows = budgetRows(data, month, today).filter((r) => r.budget > 0)
-    .sort((a, b) => b.spent / b.budget - a.spent / a.budget);
+    .sort((a, b) => used(b) - used(a));
   const budgetsCard = cardWithActions('Budgets', label,
     h('a', { class: 'btn btn-sm', href: '#/budgets' }, rows.length ? 'Edit' : 'Set budgets'),
     rows.length
       ? h('div', {}, rows.slice(0, 6).map((r) => h('div', { class: 'budget-row' },
         h('div', { class: 'row between' },
           h('span', { class: 'strong' }, r.category.name),
-          h('span', { class: 'small num' }, `${money(r.spent, { whole: true })} of ${money(r.budget, { whole: true })}`)),
-        meter(r.spent / r.budget),
-        r.spent > r.budget ? h('span', { class: 'small neg' }, `${money(r.spent - r.budget)} over budget`) : null)))
+          h('span', { class: 'small num' }, `${money(r.spent, { whole: true })} of ${money(r.available, { whole: true })}`)),
+        meter(r.available > 0 ? r.spent / r.available : 1),
+        r.left < 0 ? h('span', { class: 'small neg' }, `${money(-r.left)} over budget`)
+          : r.carried > 0 ? h('span', { class: 'small muted' }, `Includes ${money(r.carried, { whole: true })} carried over`) : null)))
       : h('p', { class: 'muted small' }, 'Set a monthly limit for categories like groceries or dining out to see your progress here.'));
 
   // ---- Insights ----

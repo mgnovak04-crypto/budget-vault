@@ -35,7 +35,7 @@ test('normalization repairs and validates records', () => {
   });
   assert.equal(data.settings.currency, 'EUR');
   assert.equal(data.settings.autoLockMinutes, 15);
-  assert.deepEqual(data.settings.payoff, { strategy: 'avalanche', extra: 0 });
+  assert.deepEqual(data.settings.payoff, { strategy: 'avalanche', extra: 0, order: [] });
   assert.deepEqual(data.categories.map((c) => c.id), ['food', 'other']);
   assert.equal(data.transactions.length, 3);
   assert.equal(data.transactions[0].amount, 1234);
@@ -143,4 +143,23 @@ test('paydays and bill payments are validated', () => {
   assert.deepEqual(data.bills[0].payments, [{ month: '2026-12', date: '2026-12-03', amount: 1000 }]);
   const again = normalizeData(JSON.parse(JSON.stringify(data)));
   assert.deepEqual(again, data);
+});
+
+test('carry-over, split purchases and your own payoff order are validated', () => {
+  const data = normalizeData({
+    settings: { payoff: { strategy: 'custom', extra: 100, order: ['b', 'a', 'b', 'bad id!', 7] } },
+    budgets: { groceries: 4000_00, dining: 1500_00 },
+    rollover: { groceries: '2026-11', dining: 'soon', travel: '2026-11', nonsense: '2026-11' },
+    transactions: [
+      { id: 'p1', date: '2026-12-01', type: 'expense', amount: 300_00, categoryId: 'groceries', splitId: 's1' },
+      { id: 'p2', date: '2026-12-01', type: 'expense', amount: 200_00, categoryId: 'shopping', splitId: 's1' },
+      { id: 'p3', date: '2026-12-01', type: 'income', amount: 200_00, splitId: 's1' },
+      { id: 'p4', date: '2026-12-01', type: 'expense', amount: 1, splitId: 'not valid!' },
+    ],
+  });
+  assert.deepEqual(data.settings.payoff, { strategy: 'custom', extra: 100, order: ['b', 'a'] });
+  // Only categories with a budget, and only real months.
+  assert.deepEqual(data.rollover, { groceries: '2026-11' });
+  assert.deepEqual(data.transactions.map((t) => t.splitId), ['s1', 's1', undefined, undefined]);
+  assert.deepEqual(normalizeData(data), data, 'stable');
 });
