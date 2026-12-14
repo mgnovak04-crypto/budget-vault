@@ -9,7 +9,7 @@
 
 import { encryptData, decryptData } from './crypto.js';
 import { normalizeData } from './store.js';
-import { mergeData, sameData } from './merge.js';
+import { mergeData, restoreDroppedFields, sameData } from './merge.js';
 
 const SAVE_DELAY = 700;
 const RETRY_DELAY = 10_000;
@@ -40,7 +40,8 @@ export class VaultGoneError extends Error {
  * the two differ (so the difference still has to be saved).
  */
 export async function openVaultData({ vaultKey, userId, row, record }) {
-  const synced = normalizeData(await decryptData(vaultKey, row.ciphertext, userId));
+  const raw = await decryptData(vaultKey, row.ciphertext, userId);
+  const synced = normalizeData(raw);
   let data = normalizeData(synced);
   let dirty = false;
   if (record?.pending) {
@@ -49,7 +50,8 @@ export async function openVaultData({ vaultKey, userId, row, record }) {
         ? synced
         : normalizeData(await decryptData(vaultKey, record.row.ciphertext, userId));
       const mine = normalizeData(await decryptData(vaultKey, record.pending, userId));
-      data = normalizeData(mergeData(base, mine, synced));
+      // Fields an older version left out are kept (and saved again: `dirty`).
+      data = normalizeData(mergeData(base, mine, normalizeData(restoreDroppedFields(mine, raw))));
       dirty = !sameData(data, synced);
     } catch {
       // Written for a vault that has since been replaced, so it can't be read any more.
@@ -132,16 +134,19 @@ export function createVaultSession({
   async function absorb(latest) {
     stillOpen();
     if (!latest) stop('deleted');
-    let theirs;
+    let raw;
     try {
-      theirs = normalizeData(await decryptData(key, latest.ciphertext, userId));
+      raw = await decryptData(key, latest.ciphertext, userId);
     } catch {
       stillOpen(); // locked meanwhile, which says nothing about the vault
       stop('replaced');
     }
     stillOpen();
+    const theirs = normalizeData(raw);
     const before = current;
-    const merged = normalizeData(mergeData(base, before, theirs));
+    // Fields an older version on the other device left out are kept here, and since
+    // the result then differs from what the server holds (`dirty`), saved back.
+    const merged = normalizeData(mergeData(base, before, normalizeData(restoreDroppedFields(before, raw))));
     currentRow = latest;
     base = theirs;
     current = merged;

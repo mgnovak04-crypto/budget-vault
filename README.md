@@ -9,9 +9,10 @@ euros or pounds.
 
 ## What it does
 
-- **Dashboard.** What's left over this month, a safe-to-spend-per-day amount, where your income goes, upcoming bills, and plain-language insights (overspending pace, categories running above normal, minimum payments that don't cover interest, and more).
-- **Spending tracker.** Add transactions or import your bank's CSV export. Norwegian (DNB/Nordea-style), US and UK formats are recognized, categories are guessed and then learned from your choices, and duplicates, transfers and your fixed bills are skipped so nothing is counted twice.
-- **Fixed bills and income.** Rent, insurance and subscriptions, weekly to yearly. Yearly bills are spread into a monthly set-aside. Also finds forgotten subscriptions hiding in your transactions.
+- **Dashboard.** What's left over this month, and **what's left until payday**: your last pay minus this pay period's bills, debt payments, savings and spending, spread over the days until your next payday (tap "How this is worked out" to see the sums). Also where your income goes, upcoming bills to tick off, your recent activity, and plain-language insights (overspending pace, categories running above normal, minimum payments that don't cover interest, and more).
+- **Transactions: everything in one list.** Spending, one-off income, bills you've marked paid, debt payments and money moved to savings, grouped by day with each day's total. Search and filter by type, category or month, or look across all months. Bills and debt payments still due this month are listed at the top, one tap from paid. Tap any entry to correct its amount or date, and most changes can be undone from the message that pops up.
+- **Spending import.** Import your bank's CSV export. Norwegian (DNB/Nordea-style), US and UK formats are recognized, categories are guessed and then learned from your choices, and duplicates, transfers and your fixed bills are skipped so nothing is counted twice.
+- **Fixed bills and income.** Rent, insurance and subscriptions, weekly to yearly, and your payday (paydays on a weekend move to the Friday before, if that's how you're paid). Yearly bills are spread into a monthly set-aside. Marking a bill paid records the payment; if a monthly bill came in higher or lower, change the amount and that month's budget uses what you paid. Also finds forgotten subscriptions hiding in your transactions.
 - **Budgets** per category, filled from your own averages in one click.
 - **Debts and payoff planner.** Compares **avalanche** (highest interest first) with **snowball** (smallest balance first) and minimum payments only. Shows your debt-free date, total interest, payoff order, a balance chart, and "what if I paid more?".
 - **Trips and holidays.** Plan trips, Christmas, Easter (dates calculated for every year) and extra income such as holiday pay (*feriepenger*) or the half-tax month. You see what's coming over the next two years and how much to set aside each month. It also spots last year's expensive months for you.
@@ -54,6 +55,9 @@ Good to know:
   30 days; after that, sign in again while online.
 - Don't sign out while the top bar says **Offline**: signing out deletes changes
   that haven't uploaded yet. The app asks before it does.
+- If one device is still running an older version of the app (it was left open
+  during an update), what it saves doesn't erase newer details such as your payday:
+  the updated device puts them back the next time it syncs.
 
 ## Security in one paragraph
 

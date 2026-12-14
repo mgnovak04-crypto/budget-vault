@@ -185,17 +185,31 @@ export function normalizeData(raw) {
     };
   }));
 
+  // payDay (1-31, 0 = not set) places monthly and twice-a-month pay; payDate is any
+  // past or coming payday for the other frequencies. payEarly: a payday that falls on
+  // a weekend is paid the Friday before.
   data.incomes = dedupeIds(arrayOf(src.incomes, (i) => ({
     id: id(i.id),
     name: text(i.name, 60) || 'Income',
     amount: cents(i.amount, { min: 0 }),
     frequency: oneOf(i.frequency, FREQ, 'monthly'),
+    payDay: intIn(i.payDay, 0, 31, 0),
+    payDate: isoDate(i.payDate) || '',
+    payEarly: i.payEarly !== false,
   }), 200));
 
   data.bills = dedupeIds(arrayOf(src.bills, (b) => {
     const paid = {};
     if (b.paid && typeof b.paid === 'object') {
       for (const [k, v] of Object.entries(b.paid)) if (MONTH.test(k) && v === true) paid[k] = true;
+    }
+    // When and how much was paid, one record per month marked paid. A month marked
+    // paid without one (marked by an older version) counts as paid on its due date.
+    const payments = new Map();
+    for (const p of Array.isArray(b.payments) ? b.payments.slice(0, 1200) : []) {
+      if (!p || typeof p !== 'object' || typeof p.month !== 'string' || !paid[p.month]) continue;
+      const date = isoDate(p.date);
+      if (date) payments.set(p.month, { month: p.month, date, amount: cents(p.amount, { min: 0 }) });
     }
     return {
       id: id(b.id),
@@ -207,6 +221,7 @@ export function normalizeData(raw) {
       categoryId: cat(b.categoryId),
       autopay: b.autopay === true,
       paid,
+      payments: [...payments.values()],
     };
   }, 500));
 

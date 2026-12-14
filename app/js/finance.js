@@ -67,6 +67,22 @@ export function fixedBills(data) {
   return sum(data.bills, (b) => toMonthly(b.amount, b.frequency));
 }
 
+/**
+ * What a bill counts for in a month: its usual monthly share, or - for a monthly bill
+ * marked paid with a different amount, like a higher electricity bill - what was paid.
+ */
+export function billCostInMonth(bill, key) {
+  if (bill.frequency === 'monthly' && bill.paid[key] === true) {
+    const recorded = (bill.payments || []).find((p) => p.month === key);
+    if (recorded) return recorded.amount;
+  }
+  return toMonthly(bill.amount, bill.frequency);
+}
+
+export function billsForMonth(data, key) {
+  return sum(data.bills, (b) => billCostInMonth(b, key));
+}
+
 export function spendingByCategory(transactions, key) {
   const out = {};
   for (const t of transactions) {
@@ -210,7 +226,7 @@ export function monthSummary(data, key, todayIso) {
   const recurring = recurringIncome(data);
   const totals = monthTotals(data.transactions, key);
   const income = recurring + totals.income;
-  const bills = fixedBills(data);
+  const bills = billsForMonth(data, key);
   const debt = debtPaymentsFor(data, key);
   const savings = savingsFor(data, key);
   const spending = totals.expense;
@@ -462,6 +478,216 @@ export function upcomingPayments(data, todayIso, days = 14) {
     }
   }
   return out;
+}
+
+// ---------- Bill payments ----------
+
+/** The first day a bill is due in a month, or null (weekly and every-2-weeks bills have no set day). */
+export function billDueDate(bill, key) {
+  const days = daysInMonth(key);
+  for (let d = 1; d <= days; d++) {
+    const iso = `${key}-${pad(d)}`;
+    if (billDueOn(bill, iso)) return iso;
+  }
+  return null;
+}
+
+/** What one month of a bill usually costs (both halves of a twice-a-month bill). */
+export function billChargeForMonth(bill) {
+  if (bill.frequency === 'semimonthly') return bill.amount * 2;
+  if (bill.frequency === 'weekly' || bill.frequency === 'biweekly') return toMonthly(bill.amount, bill.frequency);
+  return bill.amount;
+}
+
+/**
+ * The payment of a bill for a month marked paid: the one recorded, or - for a month
+ * marked paid before payments were recorded - its due date and usual amount.
+ */
+export function billPayment(bill, key) {
+  if (bill.paid[key] !== true) return null;
+  const recorded = (bill.payments || []).find((p) => p.month === key);
+  if (recorded) return { ...recorded, assumed: false };
+  return { month: key, date: billDueDate(bill, key) || `${key}-01`, amount: billChargeForMonth(bill), assumed: true };
+}
+
+/** Every bill and debt payment due in a month, with whether it has been paid. */
+export function scheduledPayments(data, key) {
+  const out = [];
+  const seen = new Set();
+  const days = daysInMonth(key);
+  for (let d = 1; d <= days; d++) {
+    const date = `${key}-${pad(d)}`;
+    for (const bill of data.bills) {
+      if (!billDueOn(bill, date) || seen.has(bill.id)) continue;
+      seen.add(bill.id); // a twice-a-month bill is ticked off once a month
+      out.push({ kind: 'bill', id: bill.id, name: bill.name, date, amount: billChargeForMonth(bill), autopay: bill.autopay, paid: bill.paid[key] === true });
+    }
+    for (const debt of data.debts) {
+      if (debt.balance <= 0 || debt.minPayment <= 0 || effectiveDay(debt.dueDay, date) !== d) continue;
+      out.push({ kind: 'debt', id: debt.id, name: debt.name, date, amount: Math.min(debt.minPayment, debt.balance), paid: paymentsIn(debt, key) >= debt.minPayment });
+    }
+  }
+  return out;
+}
+
+// ---------- Paydays ----------
+
+function dayNumber(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86_400_000;
+}
+/** Days from a to b (b - a). */
+export function daysBetween(a, b) {
+  return dayNumber(b) - dayNumber(a);
+}
+/** 0 = Sunday ... 6 = Saturday. */
+export function weekday(iso) {
+  return (((dayNumber(iso) + 4) % 7) + 7) % 7; // 1970-01-01 was a Thursday
+}
+function dayIn(key, day) {
+  return `${key}-${pad(Math.min(day, daysInMonth(key)))}`;
+}
+
+/** True when an income says when it is paid (otherwise paydays aren't known). */
+export function hasPaySchedule(income) {
+  if (income.frequency === 'monthly' || income.frequency === 'semimonthly') return income.payDay >= 1;
+  return Boolean(income.payDate);
+}
+
+/** The two days of the month a twice-a-month income (or bill) falls on, e.g. 15 -> [15, 30]. */
+export function twiceMonthlyDays(day) {
+  const second = day + 15 <= 31 ? day + 15 : day - 15;
+  return [Math.min(day, second), Math.max(day, second)];
+}
+
+/**
+ * An income's paydays from `from` (inclusive) to `to` (exclusive). Monthly, twice-a-month,
+ * quarterly and yearly pay that falls on a Saturday or Sunday moves to the Friday before
+ * when income.payEarly is set (as most employers pay).
+ */
+export function payDates(income, from, to) {
+  if (!hasPaySchedule(income) || from >= to) return [];
+  const f = income.frequency;
+  if (f === 'weekly' || f === 'biweekly') {
+    const step = f === 'weekly' ? 7 : 14;
+    const offset = ((daysBetween(income.payDate, from) % step) + step) % step;
+    const out = [];
+    for (let d = offset ? addDays(from, step - offset) : from; d < to; d = addDays(d, step)) out.push(d);
+    return out;
+  }
+  const nominal = [];
+  const last = monthOf(addDays(to, 3));
+  for (let key = monthOf(addDays(from, -3)); key <= last; key = addMonths(key, 1)) {
+    if (f === 'monthly') nominal.push(dayIn(key, income.payDay));
+    else if (f === 'semimonthly') nominal.push(...twiceMonthlyDays(income.payDay).map((d) => dayIn(key, d)));
+    else {
+      const every = f === 'quarterly' ? 3 : 12;
+      const offset = Number(key.slice(5, 7)) - Number(income.payDate.slice(5, 7));
+      if (((offset % every) + every) % every === 0) nominal.push(dayIn(key, Number(income.payDate.slice(8, 10))));
+    }
+  }
+  const shift = [-2, 0, 0, 0, 0, 0, -1]; // Sunday and Saturday -> Friday
+  const paid = nominal.map((d) => (income.payEarly ? addDays(d, shift[weekday(d)]) : d));
+  return [...new Set(paid)].filter((d) => d >= from && d < to).sort();
+}
+
+const PERIOD_SPAN = { weekly: 10, biweekly: 17, semimonthly: 20, monthly: 35, quarterly: 95, yearly: 370 };
+
+/**
+ * The money for the stretch from your last payday to your next one (your main income's
+ * schedule): the pay received, minus bills, debt payments and savings for the period,
+ * minus what's been spent since payday, spread over the days until the next payday.
+ * Bills, minimum payments and savings count their share for one pay period (all of a
+ * month's when you're paid monthly), like the month view. Null without a pay schedule.
+ */
+export function payPeriod(data, todayIso) {
+  const scheduled = data.incomes.filter((i) => i.amount > 0 && hasPaySchedule(i));
+  if (!scheduled.length) return null;
+  const main = scheduled.reduce((a, b) => (toMonthly(b.amount, b.frequency) > toMonthly(a.amount, a.frequency) ? b : a));
+  const span = PERIOD_SPAN[main.frequency];
+  const start = payDates(main, addDays(todayIso, -span), addDays(todayIso, 1)).pop();
+  const end = payDates(main, addDays(todayIso, 1), addDays(todayIso, span + 1))[0];
+  if (!start || !end) return null;
+  const factor = 1 / FREQUENCIES[main.frequency].perMonth;
+  const within = (iso) => iso >= start && iso < end;
+  const share = (monthly) => Math.round(monthly * factor);
+
+  const paychecks = sum(data.incomes, (i) => (hasPaySchedule(i)
+    ? payDates(i, start, end).length * i.amount
+    : share(toMonthly(i.amount, i.frequency))));
+  const extraIncome = sum(data.transactions, (t) => (t.type === 'income' && within(t.date) ? t.amount : 0));
+  const spending = sum(data.transactions, (t) => (t.type === 'expense' && within(t.date) ? t.amount : 0));
+  const bills = sum(data.bills, (b) => {
+    if (factor === 1 && b.frequency === 'monthly') {
+      const paid = sum((b.payments || []).filter((p) => b.paid[p.month] && within(p.date)), (p) => p.amount);
+      if (paid > 0) return paid;
+    }
+    return share(toMonthly(b.amount, b.frequency));
+  });
+  const debt = sum(data.debts, (d) => Math.max(
+    sum(d.payments, (p) => (within(p.date) ? p.amount : 0)),
+    d.balance > 0 ? share(d.minPayment) : 0,
+  ));
+  const savings = sum(data.goals, (g) => {
+    const added = sum(g.contributions, (c) => (within(c.date) ? c.amount : 0));
+    const planned = Math.max(0, Math.min(g.monthly, g.target - (goalSaved(g) - added)));
+    return Math.max(added, share(planned));
+  });
+  const income = paychecks + extraIncome;
+  const left = income - bills - debt - savings - spending;
+  const daysLeft = Math.max(1, daysBetween(todayIso, end));
+  return {
+    start, end, main, factor, income, paychecks, extraIncome, bills, debt, savings, spending, left, daysLeft,
+    perDay: Math.max(0, Math.floor(left / daysLeft)),
+  };
+}
+
+// ---------- Everything that moved money ----------
+
+/**
+ * Spending and one-off income, bills marked paid, debt payments and money moved to (or
+ * taken from) savings goals, newest first. `from` and `to` are inclusive dates.
+ *   kind: 'expense' | 'income' | 'bill' | 'debt' | 'saving'
+ */
+export function moneyActivity(data, { from = '0000-01-01', to = '9999-12-31' } = {}) {
+  const out = [];
+  const inRange = (iso) => iso >= from && iso <= to;
+  for (const t of data.transactions) {
+    if (inRange(t.date)) out.push({ kind: t.type, key: `t-${t.id}`, id: t.id, date: t.date, amount: t.amount, title: t.note, categoryId: t.categoryId, note: '' });
+  }
+  for (const bill of data.bills) {
+    for (const month of Object.keys(bill.paid)) {
+      const p = billPayment(bill, month);
+      if (p && inRange(p.date)) {
+        out.push({ kind: 'bill', key: `b-${bill.id}-${month}`, id: bill.id, month, date: p.date, amount: p.amount, title: bill.name, categoryId: bill.categoryId, note: '', assumed: p.assumed });
+      }
+    }
+  }
+  for (const debt of data.debts) {
+    for (const p of debt.payments) {
+      if (inRange(p.date)) out.push({ kind: 'debt', key: `d-${debt.id}-${p.id}`, id: debt.id, paymentId: p.id, date: p.date, amount: p.amount, title: debt.name, categoryId: null, note: p.note });
+    }
+  }
+  for (const goal of data.goals) {
+    for (const c of goal.contributions) {
+      if (inRange(c.date)) out.push({ kind: 'saving', key: `g-${goal.id}-${c.id}`, id: goal.id, contributionId: c.id, date: c.date, amount: c.amount, title: goal.name, categoryId: null, note: '' });
+    }
+  }
+  const order = { expense: 0, income: 1, bill: 2, debt: 3, saving: 4 };
+  return out.sort((a, b) => b.date.localeCompare(a.date) || order[a.kind] - order[b.kind]);
+}
+
+/** Money out and in for a list of activity, by kind. Refunds lower spending; withdrawals lower savings. */
+export function activityTotals(list) {
+  const totals = { spent: 0, income: 0, bills: 0, debt: 0, saved: 0 };
+  for (const a of list) {
+    if (a.kind === 'expense') totals.spent += a.amount;
+    else if (a.kind === 'income') totals.income += a.amount;
+    else if (a.kind === 'bill') totals.bills += a.amount;
+    else if (a.kind === 'debt') totals.debt += a.amount;
+    else totals.saved += a.amount;
+  }
+  return totals;
 }
 
 // ---------- Health metrics ----------

@@ -2,13 +2,45 @@ import { h, icon } from '../dom.js';
 import { money, monthLabel, dateLabel, plural } from '../format.js';
 import {
   monthSummary, spendingByCategory, categoryAverages, addMonths, monthOf, upcomingPayments,
-  budgetRows, debtStats, insights, upcomingEvents, monthlySetAside,
+  budgetRows, debtStats, insights, upcomingEvents, monthlySetAside, payPeriod, moneyActivity, addDays,
 } from '../finance.js';
 import { categoryName } from '../store.js';
 import { barList, flowBar } from '../charts.js';
 import { card, cardWithActions, stat, callout, meter, empty, currencySelect } from './common.js';
-import { transactionDialog } from './transactions.js';
+import { transactionDialog, openActivity } from './transactions.js';
 import { recordPaymentDialog } from './debts.js';
+import { incomeDialog } from './recurring.js';
+import { activityRow, markBillPaid } from './activity.js';
+
+/**
+ * Until payday: what's left of the last pay after this period's bills, debt payments,
+ * savings and spending, and what that allows per day until the next payday.
+ */
+function paydayPanel(ctx, period) {
+  const { today } = ctx;
+  const nextLabel = dateLabel(period.end, { weekday: true });
+  const over = period.left < 0;
+  const line = (label, value, cls) => h('div', { class: 'row between' }, h('span', { class: 'muted' }, label), h('span', { class: ['num', cls] }, value));
+  const tomorrow = addDays(today, 1) === period.end;
+  return h('div', { class: ['payday', over && 'over'] },
+    h('div', { class: 'payday-head' }, icon('calendar'), h('span', `Until payday · ${nextLabel}`)),
+    h('div', { class: ['payday-value', over && 'neg'] }, over ? `${money(-period.left)} over` : `${money(period.left)} left`),
+    h('p', { class: 'small' }, over
+      ? `Spending since your ${dateLabel(period.start)} pay is ahead of what it covers. Payday is ${tomorrow ? 'tomorrow' : `in ${plural(period.daysLeft, 'day')}`}.`
+      : period.daysLeft === 1
+        ? 'Payday is tomorrow, so this is what you have for today.'
+        : h('span', {}, 'About ', h('strong', money(period.perDay, { whole: true })), ` a day for the next ${plural(period.daysLeft, 'day')}.`)),
+    h('details', { class: 'payday-math' },
+      h('summary', 'How this is worked out'),
+      h('div', { class: 'stack-sm' },
+        line(`Pay since ${dateLabel(period.start)}`, money(period.paychecks)),
+        period.extraIncome ? line('One-off income', `+${money(period.extraIncome)}`) : null,
+        line(period.factor === 1 ? 'Bills' : 'Bills (this pay period\'s share)', `−${money(period.bills)}`),
+        period.debt ? line('Debt payments', `−${money(period.debt)}`) : null,
+        period.savings ? line('Savings', `−${money(period.savings)}`) : null,
+        line(`Spent since ${dateLabel(period.start)}`, `−${money(period.spending)}`),
+        h('div', { class: 'row between strong payday-total' }, h('span', 'Left until payday'), h('span', { class: ['num', over && 'neg'] }, money(period.left))))));
+}
 
 function gettingStarted(ctx) {
   const { data, go } = ctx;
@@ -39,14 +71,20 @@ export function dashboardView(ctx) {
   const s = monthSummary(data, month, today);
   const label = monthLabel(month);
 
-  // ---- Hero: what's left this month ----
+  // ---- Hero: what's left this month, and until payday ----
+  const period = s.isCurrent ? payPeriod(data, today) : null;
   let sub;
   if (s.isCurrent) {
-    sub = s.leftover >= 0
-      ? `About ${money(s.safePerDay)} a day for the next ${plural(s.daysLeft, 'day')}.`
-      : 'You\'ve spent more than this month\'s income allows.';
+    if (s.leftover < 0) sub = 'You\'ve spent more than this month\'s income allows.';
+    else if (period) sub = `What's left of ${label}'s income after bills, debt payments, savings and spending.`;
+    else sub = `About ${money(s.safePerDay, { whole: true })} a day for the next ${plural(s.daysLeft, 'day')}, to the end of the month.`;
   } else if (s.isPast) sub = `Final for ${label}.`;
   else sub = 'Planned - nothing spent yet.';
+  const mainIncome = [...data.incomes].sort((a, b) => b.amount - a.amount)[0];
+  const setPayday = s.isCurrent && !period && mainIncome
+    ? h('button', { type: 'button', class: 'link-btn payday-nudge', onclick: () => incomeDialog(ctx, mainIncome) },
+      icon('calendar'), 'Set your payday to count down to it instead')
+    : null;
 
   const segments = [
     { label: 'Fixed bills', value: s.bills, cls: 's1' },
@@ -63,6 +101,8 @@ export function dashboardView(ctx) {
         h('div', { class: 'hero-label' }, `Left over in ${label}`),
         h('div', { class: ['hero-value', s.leftover < 0 && 'neg'] }, money(s.leftover)),
         h('p', { class: 'muted' }, sub),
+        setPayday,
+        period ? paydayPanel(ctx, period) : null,
         h('div', { class: 'row', style: { marginTop: '14px' } },
           h('button', { type: 'button', class: 'btn btn-primary', onclick: () => transactionDialog(ctx) }, icon('plus'), 'Add expense'))),
       h('div', {},
@@ -110,16 +150,21 @@ export function dashboardView(ctx) {
               ? h('button', {
                 type: 'button',
                 class: 'btn btn-sm',
-                onclick: () => ctx.update((d) => {
-                  const bill = d.bills.find((b) => b.id === item.id);
-                  if (bill) bill.paid[monthOf(item.date)] = true;
-                }),
+                onclick: () => markBillPaid(ctx, item.id, monthOf(item.date)),
               }, 'Mark paid')
               : h('button', {
                 type: 'button',
                 class: 'btn btn-sm',
                 onclick: () => recordPaymentDialog(ctx, item.id),
               }, 'Record payment')))));
+
+  // ---- Recent activity: spending, bills paid, debt payments and savings ----
+  const recent = moneyActivity(data, { to: today }).slice(0, 6);
+  const recentCard = cardWithActions('Recent activity', 'Spending, bills paid, debt payments and savings',
+    h('a', { class: 'btn btn-sm', href: '#/transactions' }, 'See all'),
+    recent.length
+      ? h('div', { class: 'tx-compact' }, recent.map((entry) => activityRow(ctx, entry, (e) => openActivity(ctx, e))))
+      : empty('Nothing recorded yet.', 'Add expense', () => transactionDialog(ctx)));
 
   // ---- Budgets ----
   const rows = budgetRows(data, month, today).filter((r) => r.budget > 0)
@@ -160,6 +205,7 @@ export function dashboardView(ctx) {
     hero,
     kpis,
     insightsCard,
-    h('div', { class: 'grid-2' }, spendingCard, billsCard),
-    h('div', { class: 'grid-2' }, budgetsCard, eventsCard));
+    h('div', { class: 'grid-2' }, billsCard, recentCard),
+    h('div', { class: 'grid-2' }, spendingCard, budgetsCard),
+    eventsCard);
 }

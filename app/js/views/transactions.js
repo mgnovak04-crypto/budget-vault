@@ -4,12 +4,17 @@ import {
 } from '../dom.js';
 import { money, parseMoney, centsToInput, dateLabel, monthLabel, plural } from '../format.js';
 import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
-import { monthOf } from '../finance.js';
+import { monthOf, moneyActivity, activityTotals, scheduledPayments } from '../finance.js';
 import { decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, buildImport, toCSV } from '../csv.js';
-import { card, empty } from './common.js';
+import { card, empty, stat } from './common.js';
+import {
+  KIND_LABELS, activityDays, activityText, billPaymentDialog, contributionDialog, debtPaymentDialog, markBillPaid,
+} from './activity.js';
+import { recordPaymentDialog } from './debts.js';
 
-// Filters persist while you move between months.
-const filters = { text: '', category: '', type: '' };
+// Filters persist while you move between months and pages.
+const filters = { text: '', category: '', type: '', scope: 'month' };
+const PAGE_SIZE = 150;
 
 function defaultDate(ctx) {
   return ctx.month === monthOf(ctx.today) ? ctx.today : `${ctx.month}-01`;
@@ -45,15 +50,21 @@ export function transactionDialog(ctx, existing) {
       categoryField),
     refund.el,
     incomeHint,
+    existing ? null : h('p', { class: 'field-hint' },
+      'Paying a bill or a debt? Mark the bill paid, or record the debt payment, instead: it shows up here too, and isn\'t counted twice.'),
     error,
     h('div', { class: 'modal-actions' },
       existing ? h('button', {
         type: 'button',
         class: 'btn btn-danger left',
         onclick: () => {
+          const kept = { ...existing };
           ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.id !== existing.id); });
           dlg.close();
-          toast('Transaction deleted.');
+          toast('Transaction deleted.', 'info', 0, {
+            label: 'Undo',
+            run: () => ctx.update((d) => { if (!d.transactions.some((t) => t.id === kept.id)) d.transactions.push(kept); }),
+          });
         },
       }, icon('trash'), 'Delete') : null,
       h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
@@ -88,78 +99,127 @@ export function transactionDialog(ctx, existing) {
   const dlg = modal(existing ? 'Edit transaction' : 'Add transaction', form);
 }
 
+/** Opens the right editor for an entry in the activity list. */
+export function openActivity(ctx, entry) {
+  if (entry.kind === 'expense' || entry.kind === 'income') {
+    const t = ctx.data.transactions.find((x) => x.id === entry.id);
+    if (t) transactionDialog(ctx, t);
+  } else if (entry.kind === 'bill') billPaymentDialog(ctx, entry.id, entry.month);
+  else if (entry.kind === 'debt') debtPaymentDialog(ctx, entry.id, entry.paymentId);
+  else contributionDialog(ctx, entry.id, entry.contributionId);
+}
+
+function monthRange(key) {
+  return { from: `${key}-01`, to: `${key}-31` };
+}
+
+/** Bills and debt payments due this month that aren't paid yet, each one tap from done. */
+function stillToPay(ctx) {
+  const { data, today } = ctx;
+  const key = monthOf(today);
+  const due = scheduledPayments(data, key).filter((p) => !p.paid);
+  if (!due.length) return null;
+  const total = due.reduce((sum, p) => sum + p.amount, 0);
+  return card(`Still to pay in ${monthLabel(key)}`, `${plural(due.length, 'payment')} · ${money(total)}. Tick them off as you pay and they show up below.`,
+    h('div', { class: 'list' }, due.map((p) => h('div', { class: 'list-item' },
+      h('div', { class: 'grow' },
+        h('div', { class: 'title' }, p.name),
+        h('div', { class: 'meta' },
+          p.date < today ? `Was due ${dateLabel(p.date)}` : p.date === today ? 'Due today' : `Due ${dateLabel(p.date, { weekday: true })}`,
+          p.kind === 'debt' ? ' · minimum payment' : '',
+          p.autopay ? ' · Autopay' : '')),
+      h('span', { class: 'num strong' }, money(p.amount)),
+      p.kind === 'bill'
+        ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => markBillPaid(ctx, p.id, key) }, icon('check'), 'Paid')
+        : h('button', { type: 'button', class: 'btn btn-sm', onclick: () => recordPaymentDialog(ctx, p.id) }, 'Record')))));
+}
+
 export function transactionsView(ctx) {
   const { data, month } = ctx;
   const listHost = h('div');
-  const totalsHost = h('div', { class: 'row', style: { gap: '18px' } });
+  let shown = PAGE_SIZE;
 
-  function renderList() {
+  function matching() {
     const needle = filters.text.trim().toLowerCase();
-    const rows = data.transactions
-      .filter((t) => t.date.startsWith(month))
-      .filter((t) => !filters.type || t.type === filters.type)
-      .filter((t) => !filters.category || t.categoryId === filters.category)
-      .filter((t) => !needle || t.note.toLowerCase().includes(needle) || categoryName(data, t.categoryId).toLowerCase().includes(needle))
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const spent = rows.reduce((sum, t) => sum + (t.type === 'expense' ? t.amount : 0), 0);
-    const earned = rows.reduce((sum, t) => sum + (t.type === 'income' ? t.amount : 0), 0);
-    fill(totalsHost,
-      h('span', { class: 'small' }, h('span', { class: 'muted' }, 'Spent '), h('strong', { class: 'num' }, money(spent))),
-      earned ? h('span', { class: 'small' }, h('span', { class: 'muted' }, 'One-off income '), h('strong', { class: 'num pos' }, money(earned))) : null,
-      h('span', { class: 'small muted' }, plural(rows.length, 'transaction')));
-
-    if (!rows.length) {
-      const anyThisMonth = data.transactions.some((t) => t.date.startsWith(month));
-      listHost.replaceChildren(anyThisMonth
-        ? h('p', { class: 'empty' }, 'No transactions match your filters.')
-        : empty(`No transactions in ${monthLabel(month)} yet.`, 'Add a transaction', () => transactionDialog(ctx)));
-      return;
-    }
-    const groups = [];
-    for (const t of rows) {
-      if (!groups.length || groups[groups.length - 1].date !== t.date) groups.push({ date: t.date, items: [] });
-      groups[groups.length - 1].items.push(t);
-    }
-    listHost.replaceChildren(...groups.map((g) => h('div', {},
-      h('div', { class: 'tx-day' }, dateLabel(g.date, { weekday: true })),
-      g.items.map((t) => h('button', { type: 'button', class: 'tx-row', onclick: () => transactionDialog(ctx, t) },
-        h('span', {},
-          h('span', { class: 'title' }, t.note || categoryName(data, t.categoryId)),
-          ' ',
-          h('span', { class: ['badge', t.type === 'income' ? 'badge-good' : ''] }, t.type === 'income' ? 'Income' : categoryName(data, t.categoryId)),
-          t.type === 'expense' && t.amount < 0 ? h('span', { class: 'badge badge-accent' }, 'Refund') : null),
-        h('span', { class: ['amount', t.type === 'income' || t.amount < 0 ? 'pos' : ''] },
-          t.type === 'income' || t.amount < 0 ? `+${money(Math.abs(t.amount))}` : money(t.amount)))))));
+    const range = filters.scope === 'all' ? {} : monthRange(month);
+    return moneyActivity(data, range)
+      .filter((e) => !filters.type || e.kind === filters.type)
+      .filter((e) => !filters.category || e.categoryId === filters.category)
+      .filter((e) => !needle || activityText(data, e).includes(needle));
   }
 
-  const search = input({ type: 'search', placeholder: 'Search descriptions', value: filters.text, 'aria-label': 'Search transactions', class: 'input grow' });
-  search.addEventListener('input', () => { filters.text = search.value; renderList(); });
+  function renderList() {
+    const rows = matching();
+    const totals = activityTotals(rows);
+    const parts = [
+      ['Spent', totals.spent], ['Bills', totals.bills], ['Debt', totals.debt], ['Saved', totals.saved], ['One-off income', totals.income],
+    ].filter(([, v]) => v !== 0);
+    const summary = h('p', { class: 'small muted tx-count' },
+      plural(rows.length, 'entry', 'entries'),
+      parts.length ? ` · ${parts.map(([label, v]) => `${label} ${money(v)}`).join(' · ')}` : '');
+    if (!rows.length) {
+      const anything = moneyActivity(data, filters.scope === 'all' ? {} : monthRange(month)).length > 0;
+      fill(listHost, anything
+        ? h('p', { class: 'empty' }, 'Nothing matches your filters.')
+        : empty(filters.scope === 'all' ? 'No transactions yet.' : `Nothing in ${monthLabel(month)} yet.`, 'Add a transaction', () => transactionDialog(ctx)));
+      return;
+    }
+    const visible = rows.slice(0, shown);
+    fill(listHost,
+      summary,
+      activityDays(ctx, visible, (entry) => openActivity(ctx, entry), { year: filters.scope === 'all' }),
+      rows.length > visible.length ? h('div', { class: 'row', style: { justifyContent: 'center', marginTop: '12px' } },
+        h('button', {
+          type: 'button',
+          class: 'btn',
+          onclick: () => { shown += PAGE_SIZE; renderList(); },
+        }, `Show more (${rows.length - visible.length} left)`)) : null);
+  }
+
+  const search = input({ type: 'search', placeholder: 'Search', value: filters.text, 'aria-label': 'Search transactions', class: 'input grow' });
+  search.addEventListener('input', () => { filters.text = search.value; shown = PAGE_SIZE; renderList(); });
+  const typeFilter = select([['', 'Everything'], ...Object.entries(KIND_LABELS).map(([k, label]) => [k, k === 'bill' ? 'Bills' : k === 'debt' ? 'Debt payments' : label])],
+    filters.type, { 'aria-label': 'Show' });
+  typeFilter.addEventListener('change', () => { filters.type = typeFilter.value; shown = PAGE_SIZE; renderList(); });
   const categoryFilter = select([['', 'All categories'], ...categoryOptions(data)], filters.category, { 'aria-label': 'Filter by category' });
-  categoryFilter.addEventListener('change', () => { filters.category = categoryFilter.value; renderList(); });
-  const typeFilter = select([['', 'Expenses & income'], ['expense', 'Expenses'], ['income', 'Income']], filters.type, { 'aria-label': 'Filter by type' });
-  typeFilter.addEventListener('change', () => { filters.type = typeFilter.value; renderList(); });
+  categoryFilter.addEventListener('change', () => { filters.category = categoryFilter.value; shown = PAGE_SIZE; renderList(); });
+  const scopeFilter = select([['month', monthLabel(month)], ['all', 'All months']], filters.scope, { 'aria-label': 'Which months' });
+  scopeFilter.addEventListener('change', () => { filters.scope = scopeFilter.value; shown = PAGE_SIZE; renderList(); });
+
+  // The month at a glance: every way money left (or came in) this month.
+  const totals = activityTotals(moneyActivity(data, monthRange(month)));
+  const glance = h('div', { class: 'kpis kpis-compact' },
+    stat('Spent', money(totals.spent), 'Day-to-day spending'),
+    stat('Bills paid', money(totals.bills), 'Marked paid'),
+    stat('Debt payments', money(totals.debt), 'Recorded'),
+    stat('Saved', money(totals.saved), 'Moved to goals'));
 
   renderList();
   return h('div', { class: 'stack-lg' },
+    glance,
     h('div', { class: 'row between' },
-      totalsHost,
+      h('p', { class: 'small muted', style: { maxWidth: '46ch' } }, 'Spending, one-off income, bills you\'ve marked paid, debt payments and savings, all in one place.'),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn', onclick: () => importDialog(ctx) }, icon('upload'), 'Import CSV'),
-        h('button', { type: 'button', class: 'btn', onclick: () => exportTransactions(data) }, icon('download'), 'Export'),
+        h('button', { type: 'button', class: 'btn', onclick: () => exportActivity(data) }, icon('download'), 'Export'),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: () => transactionDialog(ctx) }, icon('plus'), 'Add'))),
+    month === monthOf(ctx.today) ? stillToPay(ctx) : null,
     card(null, null,
-      h('div', { class: 'toolbar' }, search, categoryFilter, typeFilter),
+      h('div', { class: 'toolbar' }, search, typeFilter, categoryFilter, scopeFilter),
       listHost));
 }
 
-function exportTransactions(data) {
-  if (!data.transactions.length) {
-    toast('There are no transactions to export yet.');
+function exportActivity(data) {
+  const all = moneyActivity(data);
+  if (!all.length) {
+    toast('There is nothing to export yet.');
     return;
   }
   const rows = [['Date', 'Type', 'Category', 'Description', 'Amount']];
-  for (const t of [...data.transactions].sort((a, b) => a.date.localeCompare(b.date))) {
-    rows.push([t.date, t.type, categoryName(data, t.categoryId), t.note, Number((t.amount / 100).toFixed(2))]);
+  for (const e of [...all].reverse()) {
+    const description = [e.title, e.note].filter(Boolean).join(' - ');
+    // As before: amounts are positive, the Type column says which way the money went.
+    rows.push([e.date, KIND_LABELS[e.kind], e.categoryId ? categoryName(data, e.categoryId) : '', description, Number((e.amount / 100).toFixed(2))]);
   }
   downloadFile(`budget-vault-transactions-${new Date().toISOString().slice(0, 10)}.csv`, toCSV(rows), 'text/csv');
   toast('Exported. Note: the CSV file is not encrypted.');

@@ -3,6 +3,7 @@ import { money, parseMoney, centsToInput, dateLabel, percent } from '../format.j
 import { debtStats, monthlyInterest, paymentsIn, monthOf } from '../finance.js';
 import { DEBT_KINDS, uid, applyEdits } from '../store.js';
 import { card, stat, empty, addButton, meter, DAY_OPTIONS, ordinal, callout } from './common.js';
+import { debtPaymentDialog, deleteDebtPayment } from './activity.js';
 
 const KIND_OPTIONS = Object.entries(DEBT_KINDS);
 
@@ -93,7 +94,7 @@ export function recordPaymentDialog(ctx, debtId) {
   const note = input({ maxlength: 100, placeholder: 'Optional' });
   const error = errorText();
   const form = h('form', { class: 'stack', novalidate: true },
-    h('p', { class: 'muted small' }, `Current balance ${money(debt.balance)}. The payment is subtracted from the balance; use "Update balance" when your statement shows interest added.`),
+    h('p', { class: 'muted small' }, `Current balance ${money(debt.balance)}. The payment comes off the balance and shows in your transactions. Use "Update balance" when your statement shows interest added.`),
     h('div', { class: 'form-grid' }, field('Amount paid', amount), field('Date', date), h('div', { class: 'full' }, field('Note', note))),
     error,
     h('div', { class: 'modal-actions' },
@@ -104,15 +105,26 @@ export function recordPaymentDialog(ctx, debtId) {
     const cents = parseMoney(amount.value);
     if (!cents || cents <= 0) { error.textContent = 'Enter an amount greater than zero.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) { error.textContent = 'Choose a date.'; return; }
+    const paymentId = uid();
     ctx.update((d) => {
       const target = d.debts.find((x) => x.id === debtId);
       if (!target) return;
-      target.payments.push({ id: uid(), date: date.value, amount: cents, note: note.value.trim() });
+      target.payments.push({ id: paymentId, date: date.value, amount: cents, note: note.value.trim() });
       target.balance = Math.max(0, target.balance - cents);
     });
     dlg.close();
     const after = ctx.data.debts.find((x) => x.id === debtId);
-    toast(after && after.balance === 0 ? `🎉 ${debt.name} is paid off!` : 'Payment recorded.');
+    const undo = {
+      label: 'Undo',
+      run: () => ctx.update((d) => {
+        const target = d.debts.find((x) => x.id === debtId);
+        const payment = target?.payments.find((p) => p.id === paymentId);
+        if (!payment) return;
+        target.payments = target.payments.filter((p) => p.id !== paymentId);
+        target.balance += payment.amount;
+      }),
+    };
+    toast(after && after.balance === 0 ? `🎉 ${debt.name} is paid off!` : 'Payment recorded. It\'s in your transactions.', 'info', 0, undo);
   });
   const dlg = modal(`Record a payment · ${debt.name}`, form);
 }
@@ -178,14 +190,16 @@ function debtCard(ctx, debt) {
         h('button', {
           type: 'button',
           class: 'icon-btn',
+          'aria-label': `Edit payment of ${money(p.amount)}`,
+          title: 'Edit payment',
+          onclick: () => debtPaymentDialog(ctx, debt.id, p.id),
+        }, icon('edit')),
+        h('button', {
+          type: 'button',
+          class: 'icon-btn',
           'aria-label': 'Remove payment',
           title: 'Remove payment (adds it back to the balance)',
-          onclick: () => ctx.update((d) => {
-            const target = d.debts.find((x) => x.id === debt.id);
-            if (!target) return;
-            target.payments = target.payments.filter((x) => x.id !== p.id);
-            target.balance += p.amount;
-          }),
+          onclick: () => deleteDebtPayment(ctx, debt.id, p.id),
         }, icon('x')))))) : null);
 }
 

@@ -118,3 +118,29 @@ test('applyEdits keeps fields the user didn\'t touch', () => {
   // Deleted on the other device meanwhile (or new): the edit is kept whole.
   assert.deepEqual(applyEdits(undefined, before, after), after);
 });
+
+test('paydays and bill payments are validated', () => {
+  const data = normalizeData({
+    incomes: [
+      { id: 'a', name: 'Salary', amount: 100, frequency: 'monthly', payDay: 15 },
+      { id: 'b', name: 'Old', amount: 100, frequency: 'biweekly' },
+      { id: 'c', name: 'Bad', amount: 100, frequency: 'weekly', payDay: 99, payDate: '2026-02-31x', payEarly: false },
+    ],
+    bills: [{
+      id: 'r',
+      name: 'Rent',
+      amount: 1000,
+      paid: { '2026-11': true, '2026-12': true },
+      payments: [
+        { month: '2026-12', date: '2026-12-01', amount: 900 },
+        { month: '2026-12', date: '2026-12-03', amount: 1000 }, // the later record for a month wins
+        { month: '2026-10', date: '2026-10-01', amount: 1000 }, // that month isn't marked paid
+        { month: '2026-11', date: 'never', amount: 1000 },
+      ],
+    }],
+  });
+  assert.deepEqual(data.incomes.map((i) => [i.payDay, i.payDate, i.payEarly]), [[15, '', true], [0, '', true], [0, '', false]]);
+  assert.deepEqual(data.bills[0].payments, [{ month: '2026-12', date: '2026-12-03', amount: 1000 }]);
+  const again = normalizeData(JSON.parse(JSON.stringify(data)));
+  assert.deepEqual(again, data);
+});

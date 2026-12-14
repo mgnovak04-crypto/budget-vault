@@ -285,3 +285,27 @@ test('while offline, a new change shows as offline and not yet kept until it is 
   assert.equal(env.lastStatus().kept, true);
   session.lock();
 });
+
+test('a save from an older app version on the other device doesn\'t lose the payday', async () => {
+  const env = await setup();
+  const session = env.open();
+  session.update((d) => d.incomes.push({ id: 'pay', name: 'Salary', amount: 3200000, frequency: 'monthly', payDay: 15, payDate: '', payEarly: true }));
+  await session.flush();
+  // The other device runs the version before paydays: it drops the fields it doesn't
+  // know, and saves a purchase.
+  const { vaultKey, server } = env;
+  const old = await decryptData(vaultKey, server.row.ciphertext, USER);
+  for (const income of old.incomes) { delete income.payDay; delete income.payDate; delete income.payEarly; }
+  old.transactions.push(tx('there', 200));
+  const n = server.row.version + 1;
+  server.row = { ...server.row, ciphertext: await encryptData(vaultKey, old, USER), version: n, updated_at: `t${n}` };
+
+  assert.equal(await session.sync(), true);
+  assert.equal(session.data.incomes[0].payDay, 15);
+  assert.deepEqual(ids(session.data.transactions), ['t1', 'there']);
+  await session.flush();
+  const saved = await env.saved();
+  assert.equal(saved.incomes[0].payDay, 15, 'put back on the server');
+  assert.deepEqual(ids(saved.transactions), ['t1', 'there']);
+  session.lock();
+});

@@ -1,5 +1,5 @@
 import { test, assert } from './harness.js';
-import { mergeData, sameData } from '../app/js/merge.js';
+import { mergeData, restoreDroppedFields, sameData } from '../app/js/merge.js';
 import { createEmptyData, normalizeData } from '../app/js/store.js';
 
 // The copy both devices last agreed on.
@@ -220,4 +220,46 @@ test('merging 20,000 transactions takes well under a second', () => {
   const elapsed = Date.now() - started;
   assert.equal(merged.transactions.length, 20004);
   assert.ok(elapsed < 1000, `took ${elapsed} ms`);
+});
+
+test('a save from an older version keeps fields it did not know about', () => {
+  const b = base();
+  b.incomes = [{ id: 'i1', name: 'Salary', amount: 3200000, frequency: 'monthly', payDay: 15, payDate: '', payEarly: true }];
+  b.bills[0].paid = { '2026-12': true };
+  b.bills[0].payments = [{ month: '2026-12', date: '2026-12-02', amount: 1210000 }];
+  const synced = normalizeData(b);
+  // The older version drops payDay, payDate, payEarly and the bill's payments, then
+  // saves a change of its own.
+  const old = copy(synced);
+  for (const income of old.incomes) { delete income.payDay; delete income.payDate; delete income.payEarly; }
+  delete old.bills[0].payments;
+  old.incomes[0].amount = 3300000;
+  old.transactions.push(tx('t9', 700));
+
+  const theirs = normalizeData(restoreDroppedFields(synced, old));
+  const merged = normalizeData(mergeData(synced, synced, theirs));
+  assert.equal(merged.incomes[0].payDay, 15, 'payday kept');
+  assert.equal(merged.incomes[0].amount, 3300000, 'their change kept');
+  assert.deepEqual(merged.bills[0].payments, [{ month: '2026-12', date: '2026-12-02', amount: 1210000 }]);
+  assert.ok(merged.transactions.some((t) => t.id === 't9'));
+  assert.ok(!sameData(merged, normalizeData(old)), 'differs from the server copy, so it is saved back');
+});
+
+test('unticking a bill on an older version removes its payment record too', () => {
+  const b = base();
+  b.bills[0].paid = { '2026-12': true };
+  b.bills[0].payments = [{ month: '2026-12', date: '2026-12-02', amount: 1200000 }];
+  const synced = normalizeData(b);
+  const old = copy(synced);
+  delete old.bills[0].payments;
+  old.bills[0].paid = {};
+  const merged = normalizeData(mergeData(synced, synced, normalizeData(restoreDroppedFields(synced, old))));
+  assert.deepEqual(merged.bills[0].paid, {});
+  assert.deepEqual(merged.bills[0].payments, []);
+});
+
+test('restoring dropped fields leaves deliberate changes and new records alone', () => {
+  const mine = { incomes: [{ id: 'a', payDay: 15, amount: 1 }], budgets: { groceries: 5 } };
+  const theirs = { incomes: [{ id: 'a', payDay: 0, amount: 2 }, { id: 'b', amount: 3 }], budgets: {} };
+  assert.deepEqual(restoreDroppedFields(mine, theirs), theirs);
 });

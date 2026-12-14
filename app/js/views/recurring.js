@@ -1,32 +1,72 @@
 import { h, icon, modal, field, input, moneyInput, select, checkbox, errorText, toast } from '../dom.js';
-import { money, parseMoney, centsToInput } from '../format.js';
-import { toMonthly, recurringIncome, fixedBills, monthOf, detectRecurringCharges } from '../finance.js';
+import { money, parseMoney, centsToInput, dateLabel } from '../format.js';
+import {
+  toMonthly, recurringIncome, fixedBills, monthOf, detectRecurringCharges, payDates, hasPaySchedule, addDays,
+  twiceMonthlyDays, billPayment,
+} from '../finance.js';
 import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import {
   cardWithActions, stat, empty, addButton, iconButton, FREQUENCY_OPTIONS, frequencyLabel, DAY_OPTIONS,
   MONTH_OPTIONS, ordinal,
 } from './common.js';
+import { markBillPaid, markBillUnpaid } from './activity.js';
+
+const PAYDAY_OPTIONS = [['0', 'Not set'], ...DAY_OPTIONS.map(([v, label]) => [v, v === '31' ? '31st (or the last day)' : label])];
+const BY_DAY = new Set(['monthly', 'semimonthly']);
+
+/** The next payday after today, e.g. "Tue, 15 Dec", or '' when not set. */
+export function nextPayLabel(income, today) {
+  const [next] = payDates(income, addDays(today, 1), addDays(today, 400));
+  return next ? dateLabel(next, { weekday: true }) : '';
+}
 
 function incomeDialog(ctx, existing) {
-  const item = existing || { name: '', amount: null, frequency: 'biweekly' };
+  const item = existing || { name: '', amount: null, frequency: 'monthly', payDay: 0, payDate: '', payEarly: true };
   const before = existing ? structuredClone(existing) : null; // to save only what the user changes
   const name = input({ name: 'name', required: true, maxlength: 60, placeholder: 'e.g. Paycheck', value: item.name });
   const amount = moneyInput({ name: 'amount', required: true, value: item.amount != null ? centsToInput(item.amount) : '' });
   const frequency = select(FREQUENCY_OPTIONS, item.frequency);
+  const payDay = select(PAYDAY_OPTIONS, String(item.payDay || 0));
+  const payDate = input({ type: 'date', value: item.payDate || '' });
+  const payEarly = checkbox('If payday is a Saturday or Sunday, I\'m paid the Friday before', item.payEarly !== false);
+  const payDayField = field('Payday', payDay, 'The day your pay arrives. The dashboard counts down to it.');
+  const payDateField = field('A recent or coming payday', payDate, 'Every payday after it is worked out from this.');
   const preview = h('p', { class: 'field-hint' });
+  const current = () => ({
+    frequency: frequency.value,
+    payDay: Number(payDay.value),
+    payDate: /^\d{4}-\d{2}-\d{2}$/.test(payDate.value) ? payDate.value : '',
+    payEarly: payEarly.box.checked,
+  });
   const updatePreview = () => {
+    const byDay = BY_DAY.has(frequency.value);
+    payDayField.hidden = !byDay;
+    payDateField.hidden = byDay;
+    payEarly.el.hidden = frequency.value === 'weekly' || frequency.value === 'biweekly';
     const cents = parseMoney(amount.value);
-    preview.textContent = cents > 0 ? `About ${money(toMonthly(cents, frequency.value))} a month.` : '';
+    const schedule = current();
+    const parts = [];
+    if (cents > 0) parts.push(`About ${money(toMonthly(cents, frequency.value))} a month.`);
+    if (frequency.value === 'semimonthly' && schedule.payDay) {
+      const [a, b] = twiceMonthlyDays(schedule.payDay);
+      parts.push(`Paid on the ${ordinal(a)} and ${ordinal(b)}.`);
+    }
+    const next = nextPayLabel(schedule, ctx.today);
+    parts.push(next ? `Next payday: ${next}.` : 'Add your payday to see how much you can spend each day until it.');
+    preview.textContent = parts.join(' ');
   };
-  amount.addEventListener('input', updatePreview);
-  frequency.addEventListener('change', updatePreview);
+  for (const el of [amount, payDate]) el.addEventListener('input', updatePreview);
+  for (const el of [frequency, payDay, payDate, payEarly.box]) el.addEventListener('change', updatePreview);
   updatePreview();
   const error = errorText();
   const form = h('form', { class: 'stack', novalidate: true },
     h('div', { class: 'form-grid' },
       h('div', { class: 'full' }, field('Name', name)),
       field('Take-home amount', amount, 'What lands in your account, after taxes.'),
-      field('How often', frequency)),
+      field('How often', frequency),
+      payDayField,
+      payDateField),
+    payEarly.el,
     preview,
     error,
     h('div', { class: 'modal-actions' },
@@ -45,7 +85,16 @@ function incomeDialog(ctx, existing) {
     const cents = parseMoney(amount.value);
     if (!name.value.trim()) { error.textContent = 'Give this income a name.'; return; }
     if (!cents || cents <= 0) { error.textContent = 'Enter an amount greater than zero.'; return; }
-    const record = { id: existing?.id || uid(), name: name.value.trim(), amount: cents, frequency: frequency.value };
+    const schedule = current();
+    const record = {
+      id: existing?.id || uid(),
+      name: name.value.trim(),
+      amount: cents,
+      frequency: schedule.frequency,
+      payDay: schedule.payDay,
+      payDate: schedule.payDate,
+      payEarly: schedule.payEarly,
+    };
     ctx.update((d) => {
       const i = d.incomes.findIndex((x) => x.id === record.id);
       if (i >= 0) d.incomes[i] = applyEdits(d.incomes[i], before, record); else d.incomes.push(record);
@@ -118,6 +167,7 @@ function billDialog(ctx, existing, preset = {}) {
       categoryId: category.value,
       autopay: autopay.box.checked,
       paid: existing?.paid || {},
+      payments: existing?.payments || [],
     };
     ctx.update((d) => {
       const i = d.bills.findIndex((x) => x.id === record.id);
@@ -148,14 +198,17 @@ export function recurringView(ctx) {
     addButton('Add income', () => incomeDialog(ctx), false),
     data.incomes.length
       ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, h('th', 'Source'), h('th', 'How often'), h('th', { class: 'r' }, 'Amount'), h('th', { class: 'r' }, 'Per month'), h('th', ''))),
+        h('thead', {}, h('tr', {}, h('th', 'Source'), h('th', 'How often'), h('th', 'Next payday'), h('th', { class: 'r' }, 'Amount'), h('th', { class: 'r' }, 'Per month'), h('th', ''))),
         h('tbody', {}, data.incomes.map((i) => h('tr', { class: 'clickable', onclick: () => incomeDialog(ctx, i) },
           h('td', { class: 'strong' }, i.name),
           h('td', { class: 'muted' }, frequencyLabel(i.frequency)),
+          h('td', { class: 'nowrap' }, hasPaySchedule(i)
+            ? nextPayLabel(i, today)
+            : h('span', { class: 'link-text' }, 'Set payday')),
           h('td', { class: 'r' }, money(i.amount)),
           h('td', { class: 'r strong' }, money(toMonthly(i.amount, i.frequency))),
           h('td', { class: 'actions' }, iconButton('edit', `Edit ${i.name}`, (e) => { e.stopPropagation(); incomeDialog(ctx, i); }))))),
-        h('tfoot', {}, h('tr', {}, h('td', { colspan: 3 }, 'Total monthly income'), h('td', { class: 'r' }, money(income)), h('td', ''))))
+        h('tfoot', {}, h('tr', {}, h('td', { colspan: 4 }, 'Total monthly income'), h('td', { class: 'r' }, money(income)), h('td', ''))))
       )
       : empty('Add your paycheck and any other regular income.', 'Add income', () => incomeDialog(ctx)));
 
@@ -168,16 +221,13 @@ export function recurringView(ctx) {
           h('th', 'Bill'), h('th', 'Category'), h('th', 'Due'), h('th', { class: 'r' }, 'Amount'), h('th', { class: 'r' }, 'Per month'),
           h('th', {}, 'Paid this month'), h('th', ''))),
         h('tbody', {}, sorted.map((b) => {
+          const payment = billPayment(b, key);
           const paidBox = h('input', {
             type: 'checkbox',
-            checked: b.paid[key] === true,
+            checked: Boolean(payment),
             'aria-label': `${b.name} paid this month`,
             onclick: (e) => e.stopPropagation(),
-            onchange: (e) => ctx.update((d) => {
-              const bill = d.bills.find((x) => x.id === b.id);
-              if (!bill) return;
-              if (e.target.checked) bill.paid[key] = true; else delete bill.paid[key];
-            }),
+            onchange: (e) => (e.target.checked ? markBillPaid(ctx, b.id, key) : markBillUnpaid(ctx, b.id, key)),
           });
           return h('tr', { class: 'clickable', onclick: () => billDialog(ctx, b) },
             h('td', {}, h('span', { class: 'strong' }, b.name), b.autopay ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'Autopay') : null),
@@ -185,7 +235,8 @@ export function recurringView(ctx) {
             h('td', { class: 'muted nowrap' }, dueText(b)),
             h('td', { class: 'r' }, money(b.amount)),
             h('td', { class: 'r strong' }, money(toMonthly(b.amount, b.frequency))),
-            h('td', {}, paidBox),
+            h('td', {}, h('label', { class: 'paid-cell', onclick: (e) => e.stopPropagation() }, paidBox,
+              payment && payment.amount !== b.amount && b.frequency === 'monthly' ? h('span', { class: 'small muted' }, money(payment.amount)) : null)),
             h('td', { class: 'actions' }, iconButton('edit', `Edit ${b.name}`, (e) => { e.stopPropagation(); billDialog(ctx, b); })));
         })),
         h('tfoot', {}, h('tr', {}, h('td', { colspan: 4 }, 'Total per month'), h('td', { class: 'r' }, money(bills)), h('td', { colspan: 2 }, '')))))

@@ -34,6 +34,39 @@ export function mergeData(base, mine, theirs) {
   return mergeValue(base, mine, theirs, []);
 }
 
+/**
+ * An older version of the app - still open on another device after an update - leaves
+ * out the fields it doesn't know (like an income's payday) when it saves. This puts
+ * them back from this device's copy, record by record, before merging. The app always
+ * writes every field it knows, so a field missing from a record can only have been
+ * left out by an older version, never deleted on purpose.
+ */
+export function restoreDroppedFields(mine, theirs) {
+  if (!isObject(mine) || !isObject(theirs)) return theirs;
+  const out = { ...theirs };
+  for (const [key, list] of Object.entries(theirs)) {
+    if (Array.isArray(list) && Array.isArray(mine[key])) out[key] = restoreRecords(mine[key], list);
+  }
+  return out;
+}
+
+function restoreRecords(mine, theirs) {
+  const hasId = (item) => isObject(item) && typeof item.id === 'string';
+  if (!theirs.every(hasId)) return theirs;
+  const byId = new Map(mine.filter(hasId).map((item) => [item.id, item]));
+  return theirs.map((record) => {
+    const own = byId.get(record.id);
+    if (!own) return record;
+    const out = { ...record };
+    for (const [key, value] of Object.entries(own)) {
+      if (key === '__proto__') continue;
+      if (!(key in record)) out[key] = value;
+      else if (Array.isArray(value) && Array.isArray(record[key])) out[key] = restoreRecords(value, record[key]);
+    }
+    return out;
+  });
+}
+
 function mergeValue(base, mine, theirs, path) {
   if (sameData(mine, theirs)) return mine;
   if (sameData(mine, base)) return theirs;
