@@ -28,8 +28,14 @@ create table if not exists public.vault_push_reminders (
   subscription_id uuid not null references public.vault_push_subscriptions (id) on delete cascade,
   send_at timestamptz not null,
   payload text not null,
-  constraint vault_push_reminders_payload check (payload ~ '^[A-Za-z0-9_-]{20,2000}$')
+  -- PostgreSQL regexes allow at most 255 repeats, so the length is checked separately.
+  constraint vault_push_reminders_payload check (length(payload) between 20 and 2000 and payload ~ '^[A-Za-z0-9_-]+$')
 );
+-- Fix for databases set up with the first version of this file, whose check could
+-- never pass (its regex was invalid), so no reminder could be saved.
+alter table public.vault_push_reminders drop constraint if exists vault_push_reminders_payload;
+alter table public.vault_push_reminders add constraint vault_push_reminders_payload
+  check (length(payload) between 20 and 2000 and payload ~ '^[A-Za-z0-9_-]+$');
 create index if not exists vault_push_reminders_send_at on public.vault_push_reminders (send_at);
 create index if not exists vault_push_reminders_user on public.vault_push_reminders (user_id);
 create index if not exists vault_push_reminders_subscription on public.vault_push_reminders (subscription_id);
