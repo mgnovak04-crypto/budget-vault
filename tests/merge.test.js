@@ -280,3 +280,25 @@ test('a save from an older version keeps carry-over and your payoff order', () =
   assert.deepEqual(merged.settings.payoff.order, ['x', 'y']);
   assert.ok(merged.transactions.some((t) => t.id === 't9'));
 });
+
+test('a save from a version before income types keeps each income\'s type', () => {
+  const synced = normalizeData({
+    transactions: [
+      { id: 'v', date: '2026-12-01', type: 'income', amount: 25000, categoryId: 'in-vipps', note: 'Kari' },
+      { id: 'o', date: '2026-12-02', type: 'income', amount: 1000, categoryId: 'income', note: '' },
+      { id: 'e', date: '2026-12-03', type: 'expense', amount: 500, categoryId: 'groceries', note: '' },
+    ],
+  });
+  // The older version knows no income types: every income is "income", and the list is missing.
+  const old = structuredClone(synced);
+  delete old.incomeCategories;
+  for (const t of old.transactions) if (t.type === 'income') t.categoryId = 'income';
+  old.transactions.push({ id: 'n', date: '2026-12-04', type: 'income', amount: 700, categoryId: 'income', note: 'new on old phone' });
+  const theirs = normalizeData(restoreDroppedFields(synced, old));
+  assert.deepEqual(theirs.transactions.map((t) => t.categoryId), ['in-vipps', 'income', 'groceries', 'income']);
+  assert.ok(theirs.incomeCategories.some((c) => c.id === 'in-vipps'));
+  // A save from the new version may change a type on purpose.
+  const changed = structuredClone(synced);
+  changed.transactions[0].categoryId = 'income';
+  assert.equal(restoreDroppedFields(synced, changed).transactions[0].categoryId, 'income');
+});

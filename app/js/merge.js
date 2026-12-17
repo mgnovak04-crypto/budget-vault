@@ -47,6 +47,13 @@ export function restoreDroppedFields(mine, theirs) {
   for (const [key, list] of Object.entries(theirs)) {
     if (Array.isArray(list) && Array.isArray(mine[key])) out[key] = restoreRecords(mine[key], list);
   }
+  // A version from before income types files all income as "income": keep the type
+  // this device gave it. (Only a save without the income types list is that old.)
+  if (!('incomeCategories' in theirs) && Array.isArray(mine.incomeCategories) && Array.isArray(out.transactions) && Array.isArray(mine.transactions)) {
+    const types = new Map(mine.transactions.filter((t) => isObject(t) && t.type === 'income').map((t) => [t.id, t.categoryId]));
+    out.transactions = out.transactions.map((t) => (isObject(t) && t.type === 'income' && t.categoryId === 'income' && types.has(t.id)
+      ? { ...t, categoryId: types.get(t.id) } : t));
+  }
   // Whole sections (like carry-over) and settings it doesn't know yet.
   for (const [key, value] of Object.entries(mine)) {
     if (key !== '__proto__' && !(key in theirs)) out[key] = value;
