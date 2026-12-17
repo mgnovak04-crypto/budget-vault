@@ -1,6 +1,6 @@
 import { test, assert } from './harness.js';
 import {
-  toMonthly, addMonths, monthDiff, daysInMonth, addDays, monthsEnding, categoryAverages, monthSummary,
+  spendingBreakdown, incomeBreakdown, toMonthly, addMonths, monthDiff, daysInMonth, addDays, monthsEnding, categoryAverages, monthSummary,
   simulatePayoff, comparePayoff, extraScenarios, billDueOn, upcomingPayments, forecastYear, billAmountInMonth,
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
@@ -8,6 +8,7 @@ import {
   scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay, budgetRows, carriedInto,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
+import { pieSlices } from '../app/js/charts.js';
 
 const tx = (date, amount, categoryId = 'groceries', type = 'expense') => ({ id: `${date}-${amount}-${categoryId}`, date, amount, categoryId, type, note: '' });
 const debt = (id, balance, apr, minPayment, extra = {}) => ({ id, name: id, kind: 'credit_card', balance, startBalance: balance, apr, minPayment, dueDay: 15, payments: [], ...extra });
@@ -597,4 +598,43 @@ test('your own payoff order decides which debt gets the extra', () => {
   assert.ok(cmp.custom.totalInterest > cmp.avalanche.totalInterest, 'a 0% loan first costs more interest');
   const rows = extraScenarios(debts, 'custom', 250_00, [0, 100_00], ['family']);
   assert.ok(rows[1].months <= rows[0].months);
+});
+
+test('spending breakdown groups the month by category, bills included unless asked not to', () => {
+  const data = createEmptyData();
+  data.transactions = [
+    tx('2026-12-02', 50000, 'groceries'), tx('2026-12-05', 30000, 'groceries'), tx('2026-12-06', 20000, 'transportation'),
+    tx('2026-12-07', -20000, 'transportation'), // a refund cancels it out: not shown
+    tx('2026-11-30', 99900, 'dining'), // another month
+    tx('2026-12-08', 70000, 'in-vipps', 'income'),
+  ];
+  const bill = (id, categoryId, paid) => ({ id, name: id, amount: 900000, frequency: 'monthly', dueDay: 1, categoryId, paid, payments: Object.keys(paid).map((month) => ({ month, date: `${month}-01`, amount: 900000 })), autopay: false });
+  data.bills = [bill('rent', 'housing', { '2026-12': true }), bill('power', 'utilities', {})]; // power not paid yet: not counted
+  const all = spendingBreakdown(data, '2026-12');
+  assert.deepEqual(all, [{ id: 'housing', value: 900000 }, { id: 'groceries', value: 80000 }]);
+  assert.deepEqual(spendingBreakdown(data, '2026-12', { bills: false }), [{ id: 'groceries', value: 80000 }]);
+});
+
+test('income breakdown groups one-off income by type', () => {
+  const list = [
+    tx('2026-12-01', 50000, 'in-vipps', 'income'), tx('2026-12-10', 25000, 'in-vipps', 'income'),
+    tx('2026-12-24', 100000, 'in-birthday', 'income'), tx('2026-12-03', 9900, 'groceries'),
+    tx('2027-01-01', 5000, 'in-gift', 'income'),
+  ];
+  assert.deepEqual(incomeBreakdown(list, '2026-12'), [{ id: 'in-birthday', value: 100000 }, { id: 'in-vipps', value: 75000 }]);
+  assert.deepEqual(incomeBreakdown(list, '2026-10'), []);
+});
+
+test('pie slices: seven colors, then one muted slice for everything else', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({ name: `c${i}`, value: 1000 - i * 10 }));
+  const slices = pieSlices(rows);
+  assert.equal(slices.length, 8);
+  assert.deepEqual(slices.slice(0, 7).map((x) => x.cls), ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7']);
+  assert.equal(slices[7].name, 'Everything else');
+  assert.equal(slices[7].value, 930 + 920 + 910);
+  // Eight or fewer: all shown by name, the eighth muted; zero and refunds left out.
+  const eight = pieSlices([...rows.slice(0, 8), { name: 'zero', value: 0 }]);
+  assert.equal(eight.length, 8);
+  assert.equal(eight[7].name, 'c7');
+  assert.equal(eight[7].cls, 'p-muted');
 });

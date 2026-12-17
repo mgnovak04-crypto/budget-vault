@@ -150,3 +150,16 @@ test('a purchase split across categories still counts as already imported', () =
   assert.equal(p[0].include, false);
   assert.ok(/Already in your transactions/.test(p[0].reason), p[0].reason);
 });
+
+test('imported income mentioning Vipps is filed as Vipps, other income as Other income', () => {
+  const data = createEmptyData();
+  let n = 0;
+  const income = (note) => ({ valid: true, include: true, action: 'income', type: 'income', date: '2026-12-10', amount: 25000, note, categoryId: 'other' });
+  applyImport(data, [income('VIPPS*Ola Nordmann'), income('Lønn desember'), income('Fra Kari via vipps')], () => `t${n++}`);
+  assert.deepEqual(data.transactions.map((t) => t.categoryId), ['in-vipps', 'income', 'in-vipps']);
+  // Someone who deleted the Vipps type gets Other income.
+  const other = createEmptyData();
+  other.incomeCategories = other.incomeCategories.filter((c) => c.id !== 'in-vipps');
+  applyImport(other, [income('VIPPS*Ola')], () => 'x');
+  assert.equal(other.transactions[0].categoryId, 'income');
+});

@@ -19,7 +19,7 @@ function tooltipEl() {
     // tapping anywhere else or scrolling puts it away.
     dismissWired = true;
     document.addEventListener('pointerdown', (e) => {
-      if (!(e.target instanceof Element) || !e.target.closest('.chart .hit')) hideTip();
+      if (!(e.target instanceof Element) || !e.target.closest('.chart .hit, .chart .pie-slice')) hideTip();
     }, true);
     window.addEventListener('scroll', () => hideTip(), { capture: true, passive: true });
   }
@@ -238,6 +238,85 @@ export function lineChart({ series, height = 250, compact, format, xLabel, label
     svg.append(overlay);
     return svg;
   });
+}
+
+// ---------- Donut (part to whole, by category) ----------
+
+const PIE_COLORS = 7; // series-1..7 in fixed order; anything past them is grouped as muted
+
+/**
+ * Groups rows ([{ name, value }], biggest first) into at most eight slices: the seven
+ * biggest get the palette colors in order, the rest one muted "Everything else".
+ */
+export function pieSlices(rows, { restLabel = 'Everything else' } = {}) {
+  const positive = rows.filter((r) => r.value > 0);
+  const top = positive.length > PIE_COLORS + 1 ? positive.slice(0, PIE_COLORS) : positive.slice(0, PIE_COLORS + 1);
+  const slices = top.map((r, i) => ({ ...r, cls: i < PIE_COLORS ? `p${i + 1}` : 'p-muted' }));
+  const rest = positive.slice(top.length).reduce((total, r) => total + r.value, 0);
+  if (rest > 0) slices.push({ name: restLabel, value: rest, cls: 'p-muted', rest: true });
+  return slices;
+}
+
+function arcPath(cx, cy, outer, inner, start, end) {
+  const point = (radius, angle) => [cx + radius * Math.sin(angle), cy - radius * Math.cos(angle)];
+  const large = end - start > Math.PI ? 1 : 0;
+  const [ox0, oy0] = point(outer, start);
+  const [ox1, oy1] = point(outer, end);
+  const [ix1, iy1] = point(inner, end);
+  const [ix0, iy0] = point(inner, start);
+  const f = (n) => n.toFixed(2);
+  return `M${f(ox0)},${f(oy0)}A${outer},${outer} 0 ${large} 1 ${f(ox1)},${f(oy1)}`
+    + `L${f(ix1)},${f(iy1)}A${inner},${inner} 0 ${large} 0 ${f(ix0)},${f(iy0)}Z`;
+}
+
+/**
+ * A donut of slices from pieSlices, the total in the middle and a legend with each
+ * slice's amount and share (the text equivalent). Tap or hover a slice for its numbers.
+ */
+export function donutChart({ slices, format, centerLabel, label, onPick }) {
+  const total = slices.reduce((sum, sl) => sum + sl.value, 0);
+  const pct = (v) => {
+    const share = total ? (v / total) * 100 : 0;
+    return share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`;
+  };
+  const size = 200;
+  const c = size / 2;
+  const svg = s('svg', { class: 'chart pie-chart', viewBox: `0 0 ${size} ${size}`, role: 'img', 'aria-label': label });
+  let angle = 0;
+  for (const sl of slices) {
+    const sweep = total ? (sl.value / total) * Math.PI * 2 : 0;
+    if (sweep <= 0) continue;
+    // A whole ring can't be one arc: draw it as two halves.
+    const d = sweep >= Math.PI * 2 - 1e-6
+      ? arcPath(c, c, 96, 62, 0, Math.PI) + arcPath(c, c, 96, 62, Math.PI, Math.PI * 2)
+      : arcPath(c, c, 96, 62, angle, angle + sweep);
+    const path = s('path', {
+      class: `pie-slice ${sl.cls}`, d, tabindex: 0, role: 'img', 'aria-label': `${sl.name}: ${format(sl.value)}, ${pct(sl.value)}`,
+    });
+    const show = (e) => {
+      const r = path.getBoundingClientRect();
+      showTip(e?.clientX ?? r.left + r.width / 2, e?.clientY ?? r.top + r.height / 2, sl.name,
+        [{ name: 'Amount', value: format(sl.value) }, { name: 'Share', value: pct(sl.value) }]);
+    };
+    onPoint(path, show, hideTip);
+    path.addEventListener('focus', () => show());
+    path.addEventListener('blur', hideTip);
+    svg.append(path);
+    angle += sweep;
+  }
+  svg.append(
+    s('text', { class: 'pie-total', x: c, y: c + 2, 'text-anchor': 'middle' }, format(total)),
+    s('text', { class: 'pie-caption', x: c, y: c + 22, 'text-anchor': 'middle' }, centerLabel || 'Total'),
+  );
+  // With onPick, each named slice in the legend is a button (e.g. to list its entries).
+  const legendList = h('ul', { class: 'pie-legend' }, slices.map((sl) => h('li', {},
+    h('span', { class: ['swatch', sl.cls] }),
+    onPick && !sl.rest
+      ? h('button', { type: 'button', class: 'name link-btn', title: `Show ${sl.name}`, onclick: () => onPick(sl) }, sl.name)
+      : h('span', { class: 'name', title: sl.name }, sl.name),
+    h('span', { class: 'value' }, format(sl.value)),
+    h('span', { class: 'share' }, pct(sl.value)))));
+  return h('div', { class: 'pie' }, svg, legendList);
 }
 
 // ---------- HTML bar list (magnitude by category) ----------

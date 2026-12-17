@@ -40,6 +40,18 @@ export const DEFAULT_CATEGORIES = [
   ['other', 'Other', 'want'],
 ].map(([id, name, kind]) => ({ id, name, kind }));
 
+// Kinds of one-off income. Their ids start with "in-" so they never clash with a
+// spending category; "income" (Other income) is the fallback and always exists.
+export const DEFAULT_INCOME_CATEGORIES = [
+  ['in-vipps', 'Vipps'],
+  ['in-birthday', 'Birthday money'],
+  ['in-gift', 'Gift money'],
+  ['in-side', 'Side jobs'],
+  ['in-sold', 'Sold items'],
+  ['in-tax', 'Tax refund'],
+  ['income', 'Other income'],
+].map(([id, name]) => ({ id, name }));
+
 export function uid() {
   const bytes = new Uint8Array(9);
   globalThis.crypto.getRandomValues(bytes);
@@ -58,6 +70,7 @@ export function createEmptyData(now = new Date()) {
       forecast: { method: 'seasonal', inflationPct: 3, raisePct: 0 },
     },
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+    incomeCategories: DEFAULT_INCOME_CATEGORIES.map((c) => ({ ...c })),
     transactions: [],
     incomes: [],
     bills: [],
@@ -191,6 +204,24 @@ export function normalizeData(raw) {
   const catIds = new Set(data.categories.map((c) => c.id));
   const cat = (value) => (catIds.has(value) ? value : 'other');
 
+  // Income types: keep user edits, never share an id with a spending category, always
+  // keep "Other income". Data from before income types gets the defaults.
+  if (Array.isArray(src.incomeCategories) && src.incomeCategories.length) {
+    const kinds = [];
+    const seen = new Set();
+    for (const c of src.incomeCategories.slice(0, 200)) {
+      if (!c || typeof c !== 'object') continue;
+      const cid = typeof c.id === 'string' && /^[a-z0-9_-]{1,40}$/i.test(c.id) ? c.id : null;
+      if (!cid || seen.has(cid) || catIds.has(cid)) continue;
+      seen.add(cid);
+      kinds.push({ id: cid, name: text(c.name, 40) || cid });
+    }
+    if (!seen.has('income')) kinds.push({ id: 'income', name: 'Other income' });
+    data.incomeCategories = kinds;
+  }
+  const incomeIds = new Set(data.incomeCategories.map((c) => c.id));
+  const incomeCat = (value) => (incomeIds.has(value) ? value : 'income');
+
   data.transactions = dedupeIds(arrayOf(src.transactions, (t) => {
     const date = isoDate(t.date);
     if (!date) return null;
@@ -200,7 +231,7 @@ export function normalizeData(raw) {
       date,
       type,
       amount: cents(t.amount),
-      categoryId: type === 'income' ? 'income' : cat(t.categoryId),
+      categoryId: type === 'income' ? incomeCat(t.categoryId) : cat(t.categoryId),
       note: text(t.note, 140),
     };
     // The parts of one purchase split across categories share a splitId.
@@ -377,17 +408,28 @@ export function normalizeData(raw) {
 
 // ---------- small accessors ----------
 
+/** The name of a spending category or an income type. */
 export function categoryName(data, categoryId) {
-  if (categoryId === 'income') return 'Income';
-  return data.categories.find((c) => c.id === categoryId)?.name || 'Other';
+  const found = data.categories.find((c) => c.id === categoryId) || data.incomeCategories?.find((c) => c.id === categoryId);
+  if (found) return found.name;
+  return categoryId === 'income' ? 'Other income' : 'Other';
 }
 
 export function categoryOptions(data) {
   return data.categories.map((c) => [c.id, c.name]);
 }
 
-export function slugify(name, existing) {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'category';
+export function incomeCategoryOptions(data) {
+  return (data.incomeCategories || []).map((c) => [c.id, c.name]);
+}
+
+/** Every id a new spending category or income type must not take. */
+export function usedCategoryIds(data) {
+  return new Set([...data.categories.map((c) => c.id), ...(data.incomeCategories || []).map((c) => c.id)]);
+}
+
+export function slugify(name, existing, prefix = '') {
+  const base = prefix + (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'category');
   let slug = base;
   let n = 2;
   while (existing.has(slug) || slug === 'income') slug = `${base}-${n++}`;

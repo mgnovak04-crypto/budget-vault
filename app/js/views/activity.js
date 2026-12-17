@@ -43,7 +43,8 @@ function badges(data, entry) {
     if (entry.amount < 0) out.push(h('span', { class: 'badge badge-accent' }, 'Refund'));
     if (entry.split) out.push(h('span', { class: 'badge' }, 'Split'));
   } else if (entry.kind === 'income') {
-    out.push(h('span', { class: 'badge badge-good' }, 'Income'));
+    // The income type (Vipps, Birthday money, ...); untyped income just says Income.
+    out.push(h('span', { class: 'badge badge-good' }, entry.categoryId && entry.categoryId !== 'income' ? categoryName(data, entry.categoryId) : 'Income'));
   } else if (entry.kind === 'bill') {
     out.push(h('span', { class: 'badge badge-accent' }, 'Bill'), h('span', { class: 'badge' }, categoryName(data, entry.categoryId)));
   } else if (entry.kind === 'debt') {
@@ -56,7 +57,7 @@ function badges(data, entry) {
 
 export function activityRow(ctx, entry, onOpen) {
   const { data } = ctx;
-  const title = entry.title || (entry.kind === 'expense' ? categoryName(data, entry.categoryId) : KIND_LABELS[entry.kind]);
+  const title = entry.title || (entry.kind === 'expense' || entry.kind === 'income' ? categoryName(data, entry.categoryId) : KIND_LABELS[entry.kind]);
   return h('button', { type: 'button', class: ['tx-row', `kind-${entry.kind}`], onclick: () => onOpen(entry) },
     h('span', { class: 'tx-icon', 'aria-hidden': 'true' }, icon(KIND_ICONS[entry.kind])),
     h('span', { class: 'tx-main' },

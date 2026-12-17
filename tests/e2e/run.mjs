@@ -339,6 +339,64 @@ async function main() {
       await openDialog(page).getByRole('button', { name: 'Cancel', exact: true }).click();
     });
 
+    await step('income types and a new category, added from the dialog', async () => {
+      await go(page, 'transactions');
+      await page.keyboard.press('n');
+      await openDialog(page).waitFor();
+      await openDialog(page).locator('.segmented label', { hasText: 'Income' }).click();
+      await page.fill('input[aria-label=Amount]', '250');
+      await page.fill('input[name=note]', 'Pizza money from Kari');
+      await openDialog(page).getByRole('button', { name: 'Vipps', exact: true }).click();
+      await submitDialog(page, 'Add');
+      await expectText(page.locator('.tx-row', { hasText: 'Pizza money' }), /Vipps.*\+250,00 kr/, 'income shows its type');
+      // A new income type, made without leaving the dialog.
+      await page.keyboard.press('n');
+      await openDialog(page).waitFor();
+      await openDialog(page).locator('.segmented label', { hasText: 'Income' }).click();
+      await page.fill('input[aria-label=Amount]', '1000');
+      await openDialog(page).locator('[aria-label="Income type"] .chip-new').click();
+      await page.fill('input[aria-label="New income type"]', 'Christmas money');
+      await page.keyboard.press('Enter');
+      await expectText(openDialog(page).locator('[aria-label="Income type"] .chip.active'), /Christmas money/, 'the new type is picked');
+      await submitDialog(page, 'Add');
+      // A new spending category, the same way.
+      await page.keyboard.press('n');
+      await openDialog(page).waitFor();
+      await page.fill('input[aria-label=Amount]', '320');
+      await page.fill('input[name=note]', 'Fishing lures');
+      await openDialog(page).locator('[aria-label="Common categories"] .chip-new').click();
+      await page.fill('input[aria-label="New category name"]', 'Fishing');
+      await page.keyboard.press('Enter');
+      if (await page.locator('select[name=category]').inputValue() !== 'fishing') fail('the new category should be picked');
+      await submitDialog(page, 'Add');
+      await expectText(page.locator('.tx-row', { hasText: 'Fishing lures' }), /Fishing.*320,00 kr/, 'purchase in the new category');
+    });
+
+    await step('the month\'s breakdown: pie by category, then by income type', async () => {
+      await go(page, 'transactions');
+      const chart = page.locator('.tx-page > .tx-chart');
+      await expectText(chart.locator('h2'), /Where your money went/, 'chart title');
+      const slices = await chart.locator('.pie-slice').count();
+      if (slices < 3) fail(`expected several slices, got ${slices}`);
+      await expectText(chart.locator('.pie-legend'), /Fishing.*320 kr/, 'the new category in the legend');
+      // Purchases only at first; with bills, rent joins as Housing.
+      if (/Housing/.test(await chart.locator('.pie-legend').innerText())) fail('bills should be left out at first');
+      await chart.getByLabel('Include bills').check();
+      await expectText(chart.locator('.pie-legend'), /Housing.*12 000 kr/, 'rent counted with bills');
+      await page.screenshot({ path: join(OUT, 'computer-breakdown.png') });
+      await chart.getByLabel('Include bills').uncheck();
+      // Money in: by income type.
+      await chart.locator('.segmented label', { hasText: 'Money in' }).click();
+      await expectText(chart.locator('h2'), /Where your money came from/, 'income title');
+      await expectText(chart.locator('.pie-legend'), /Christmas money.*1 000 kr.*Vipps.*250 kr/, 'income by type, biggest first');
+      // A name in the legend lists just those entries.
+      await chart.locator('.pie-legend').getByRole('button', { name: 'Vipps' }).click();
+      await expectText(page.locator('.tx-list .tx-count'), /^1 entry/, 'only the Vipps entry is listed');
+      await chart.locator('.segmented label', { hasText: 'Money out' }).click();
+      await page.selectOption('select[aria-label="Filter by category"]', '');
+      await page.selectOption('select[aria-label="Show"]', '');
+    });
+
     await step('choose your own debt payoff order', async () => {
       await go(page, 'debts');
       await page.click('button:has-text("Add debt")');
@@ -402,6 +460,12 @@ async function main() {
       await p.locator('.tx-glance-line > summary').waitFor();
       const listTop = await p.locator('.tx-list').evaluate((el) => el.getBoundingClientRect().top);
       if (listTop > 400) fail(`the list should start near the top on a phone, it starts at ${Math.round(listTop)}px`);
+      // The month's breakdown opens from the folded totals line.
+      await p.locator('.tx-glance-line > summary').click();
+      await p.locator('.tx-chart-phone .pie-slice').first().waitFor();
+      await p.locator('.tx-chart-phone').scrollIntoViewIfNeeded();
+      await p.screenshot({ path: join(OUT, 'phone-breakdown.png') });
+      await p.locator('.tx-glance-line > summary').click();
       await p.screenshot({ path: join(OUT, 'phone-transactions.png'), fullPage: true });
       await go(p, 'budgets');
       await p.screenshot({ path: join(OUT, 'phone-budgets.png'), fullPage: true });

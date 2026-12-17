@@ -6,7 +6,7 @@ import { NUMBER_STYLES, money } from '../format.js';
 import {
   passwordStrength, rewrapWithNewPassword, newRecoveryKey, verifyPassword, unlockWithPassword, decryptData,
 } from '../crypto.js';
-import { AUTO_LOCK_CHOICES, createEmptyData, normalizeData, slugify } from '../store.js';
+import { AUTO_LOCK_CHOICES, createEmptyData, normalizeData, slugify, usedCategoryIds } from '../store.js';
 import { card, callout, currencySelect } from './common.js';
 import { deleteAllTransactions } from './transactions.js';
 import { support, thisDevice, enableHere, disableHere, sendTest } from '../reminders.js';
@@ -134,7 +134,7 @@ function categoriesCard(ctx) {
     const name = newName.value.trim();
     if (!name) return;
     ctx.update((d) => {
-      const id = slugify(name, new Set(d.categories.map((c) => c.id)));
+      const id = slugify(name, usedCategoryIds(d));
       d.categories.push({ id, name: name.slice(0, 40), kind: 'want' });
     });
     toast(`Added "${name}".`);
@@ -145,6 +145,58 @@ function categoriesCard(ctx) {
       h('thead', {}, h('tr', {}, h('th', 'Name'), h('th', 'Type'), h('th', { class: 'r' }, 'Used'), h('th', ''))),
       h('tbody', {}, rows))),
     h('div', { class: 'row', style: { marginTop: '12px' } }, newName, h('button', { type: 'button', class: 'btn', onclick: add }, icon('plus'), 'Add category')));
+}
+
+function incomeTypesCard(ctx) {
+  const { data } = ctx;
+  const usage = (id) => data.transactions.filter((t) => t.type === 'income' && t.categoryId === id).length;
+  const rows = data.incomeCategories.map((c) => {
+    const nameInput = input({ value: c.name, maxlength: 40, class: 'input input-sm', 'aria-label': `Name for ${c.name}` });
+    nameInput.addEventListener('change', () => {
+      const value = nameInput.value.trim();
+      if (!value) { nameInput.value = c.name; return; }
+      ctx.update((d) => { const kind = d.incomeCategories.find((x) => x.id === c.id); if (kind) kind.name = value.slice(0, 40); }, { rerender: false });
+    });
+    return h('tr', {},
+      h('td', {}, nameInput),
+      h('td', { class: 'r muted small' }, String(usage(c.id))),
+      h('td', { class: 'actions' }, c.id === 'income' ? null : h('button', {
+        type: 'button',
+        class: 'icon-btn',
+        'aria-label': `Delete ${c.name}`,
+        onclick: async () => {
+          const other = data.incomeCategories.find((x) => x.id === 'income')?.name || 'Other income';
+          const ok = await confirmDialog({
+            title: `Delete "${c.name}"?`,
+            message: `Income of this type moves to "${other}".`,
+            confirmLabel: 'Delete income type',
+            danger: true,
+          });
+          if (!ok) return;
+          ctx.update((d) => {
+            d.incomeCategories = d.incomeCategories.filter((x) => x.id !== c.id);
+            for (const t of d.transactions) if (t.type === 'income' && t.categoryId === c.id) t.categoryId = 'income';
+          });
+        },
+      }, icon('trash'))));
+  });
+  const newName = input({ placeholder: 'e.g. Bonus', maxlength: 40, class: 'input', style: { maxWidth: '240px' }, 'aria-label': 'New income type' });
+  const add = () => {
+    const name = newName.value.trim();
+    if (!name) return;
+    ctx.update((d) => {
+      const id = slugify(name, usedCategoryIds(d), 'in-');
+      const at = d.incomeCategories.findIndex((c) => c.id === 'income');
+      d.incomeCategories.splice(at < 0 ? d.incomeCategories.length : at, 0, { id, name: name.slice(0, 40) });
+    });
+    toast(`Added "${name}".`);
+  };
+  newName.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  return card('Income types', 'Kinds of one-off income, like Vipps, birthday money or gifts. Your regular pay is set up under Bills & income.',
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, h('th', 'Name'), h('th', { class: 'r' }, 'Used'), h('th', ''))),
+      h('tbody', {}, rows))),
+    h('div', { class: 'row', style: { marginTop: '12px' } }, newName, h('button', { type: 'button', class: 'btn', onclick: add }, icon('plus'), 'Add income type')));
 }
 
 async function importBackup(ctx) {
@@ -440,5 +492,5 @@ export function settingsView(ctx) {
       h('li', 'Signing in needs a one-time link sent to your email (it only works in the browser that asked for it); your vault also needs your master password, so someone with only your email can\'t read your data.'),
       h('li', 'No ads, trackers, analytics or third-party scripts. The app auto-locks when you step away.')));
 
-  return h('div', { class: 'stack-lg' }, account, security, preferences, reminders, categoriesCard(ctx), backups, about, danger);
+  return h('div', { class: 'stack-lg' }, account, security, preferences, reminders, categoriesCard(ctx), incomeTypesCard(ctx), backups, about, danger);
 }
