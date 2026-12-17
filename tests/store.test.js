@@ -1,5 +1,7 @@
 import { test, assert } from './harness.js';
-import { createEmptyData, normalizeData, slugify, uid, DEFAULT_CATEGORIES, applyEdits } from '../app/js/store.js';
+import {
+  createEmptyData, normalizeData, slugify, uid, DEFAULT_CATEGORIES, DEFAULT_INCOME_CATEGORIES, applyEdits, categoryName, incomeCategoryOptions,
+} from '../app/js/store.js';
 
 test('empty data has every section', () => {
   const data = createEmptyData();
@@ -162,4 +164,49 @@ test('carry-over, split purchases and your own payoff order are validated', () =
   assert.deepEqual(data.rollover, { groceries: '2026-11' });
   assert.deepEqual(data.transactions.map((t) => t.splitId), ['s1', 's1', undefined, undefined]);
   assert.deepEqual(normalizeData(data), data, 'stable');
+});
+
+test('new data comes with income types, Other income included', () => {
+  const data = createEmptyData();
+  const ids = data.incomeCategories.map((c) => c.id);
+  assert.ok(ids.includes('in-vipps'));
+  assert.ok(ids.includes('in-birthday'));
+  assert.ok(ids.includes('in-gift'));
+  assert.ok(ids.includes('income'));
+  assert.equal(categoryName(data, 'in-vipps'), 'Vipps');
+  assert.equal(categoryName(data, 'income'), 'Other income');
+});
+
+test('older data without income types gets the defaults; income keeps a valid type', () => {
+  const data = normalizeData({
+    transactions: [
+      { id: 'a', date: '2026-12-01', type: 'income', amount: 500, categoryId: 'income' },
+      { id: 'b', date: '2026-12-02', type: 'income', amount: 300, categoryId: 'in-vipps' },
+      { id: 'c', date: '2026-12-03', type: 'income', amount: 200, categoryId: 'groceries' },
+    ],
+  });
+  assert.deepEqual(data.incomeCategories.map((c) => c.id), DEFAULT_INCOME_CATEGORIES.map((c) => c.id));
+  assert.deepEqual(data.transactions.map((t) => t.categoryId), ['income', 'in-vipps', 'income']);
+});
+
+test('income types: user edits kept, bad ids dropped, clashes with spending categories dropped, Other income always there', () => {
+  const data = normalizeData({
+    categories: [{ id: 'food', name: 'Food', kind: 'need' }],
+    incomeCategories: [
+      { id: 'in-bonus', name: 'Work bonus' }, { id: 'in-bonus', name: 'Dupe' }, { id: 'bad id!', name: 'x' },
+      { id: 'food', name: 'Clash' }, { id: 'in-vipps', name: '' },
+    ],
+    transactions: [{ id: 'a', date: '2026-12-01', type: 'income', amount: 500, categoryId: 'in-bonus' }],
+  });
+  assert.deepEqual(data.incomeCategories.map((c) => c.id), ['in-bonus', 'in-vipps', 'income']);
+  assert.equal(data.incomeCategories[1].name, 'in-vipps');
+  assert.equal(data.transactions[0].categoryId, 'in-bonus');
+  assert.equal(categoryName(data, 'in-bonus'), 'Work bonus');
+  assert.deepEqual(incomeCategoryOptions(data).map(([id]) => id), ['in-bonus', 'in-vipps', 'income']);
+});
+
+test('slugify can prefix income type ids and avoids ids in use', () => {
+  assert.equal(slugify('Birthday money', new Set(), 'in-'), 'in-birthday-money');
+  assert.equal(slugify('Vipps', new Set(['in-vipps']), 'in-'), 'in-vipps-2');
+  assert.equal(slugify('Rent', new Set(['rent'])), 'rent-2');
 });

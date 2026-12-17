@@ -3,15 +3,16 @@ import {
   confirmDialog, downloadFile, pickFile,
 } from '../dom.js';
 import { money, parseMoney, centsToInput, dateLabel, monthLabel, plural } from '../format.js';
-import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
+import { categoryName, categoryOptions, incomeCategoryOptions, uid, applyEdits, slugify, usedCategoryIds } from '../store.js';
 import {
-  monthOf, moneyActivity, activityTotals, toPaySoon, billMonthToPay, addDays, frequentMerchants, frequentCategories,
+  monthOf, moneyActivity, activityTotals, spendingBreakdown, incomeBreakdown, toPaySoon, billMonthToPay, addDays, frequentMerchants, frequentCategories,
 } from '../finance.js';
 import {
   decodeText, parseCSV, guessColumns, guessDateFormat, hasHeaderRow, toCSV, guessCategory, categoryHistory,
 } from '../csv.js';
 import { buildImport, applyImport, undoImport, importChoices, choiceOf, retarget, namesMatch } from '../bankimport.js';
 import { card, empty, stat } from './common.js';
+import { donutChart, pieSlices } from '../charts.js';
 import {
   KIND_LABELS, activityDays, activityText, billPaymentDialog, contributionDialog, debtPaymentDialog, markBillPaid,
 } from './activity.js';
@@ -19,6 +20,8 @@ import { recordPaymentDialog } from './debts.js';
 
 // Filters persist while you move between months and pages.
 const filters = { text: '', category: '', type: '', scope: 'month' };
+// The breakdown chart's choices persist the same way.
+const breakdown = { mode: 'out', bills: false };
 const PAGE_SIZE = 150;
 
 function defaultDate(ctx) {
@@ -26,6 +29,36 @@ function defaultDate(ctx) {
 }
 
 const DEFAULT_CATEGORIES = ['groceries', 'dining', 'transportation', 'shopping', 'entertainment', 'personal'];
+
+/**
+ * A "+ New" chip that turns into a name box, for adding a category or income type
+ * without leaving the dialog. onAdd(name) saves it and returns the new id.
+ */
+function newCategoryChip(label, onAdd) {
+  const wrap = h('span', { class: 'new-category' });
+  const showButton = () => fill(wrap, h('button', {
+    type: 'button',
+    class: 'chip chip-new',
+    onclick: () => {
+      const name = input({ class: 'input input-sm', maxlength: 40, placeholder: label, 'aria-label': label });
+      const save = () => {
+        const value = name.value.trim();
+        if (value) onAdd(value.slice(0, 40));
+        showButton();
+      };
+      name.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); save(); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showButton(); }
+      });
+      fill(wrap, name,
+        h('button', { type: 'button', class: 'btn btn-sm', onclick: save }, 'Add'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: showButton }, 'Cancel'));
+      name.focus();
+    },
+  }, icon('plus'), 'New'));
+  showButton();
+  return wrap;
+}
 
 /**
  * Add (quickly) or edit a transaction. The amount comes first; the places you buy from
@@ -48,7 +81,7 @@ export function transactionDialog(ctx, existing) {
   const amount = moneyInput({ name: 'amount', required: true, class: 'input input-money input-hero', 'aria-label': 'Amount', value: tx.amount != null ? centsToInput(Math.abs(tx.amount)) : '' });
   const date = input({ type: 'date', name: 'date', required: true, value: tx.date });
   const note = input({ name: 'note', maxlength: 140, placeholder: 'e.g. Rema 1000', autocomplete: 'off', value: tx.note });
-  const category = select(categoryOptions(data), tx.categoryId === 'income' ? 'other' : tx.categoryId, { name: 'category', 'aria-label': 'Category' });
+  const category = select(categoryOptions(data), tx.type === 'income' ? 'other' : tx.categoryId, { name: 'category', 'aria-label': 'Category' });
   const refund = checkbox('This is a refund (it reduces spending in this category)', tx.type === 'expense' && tx.amount < 0);
   const ids = new Set(data.categories.map((c) => c.id));
   const history = categoryHistory(data.transactions);
@@ -56,12 +89,51 @@ export function transactionDialog(ctx, existing) {
   // Category chips: the ones you use most, then common ones, plus the full list.
   const top = [...new Set([...frequentCategories(data.transactions, today), ...DEFAULT_CATEGORIES])].filter((id) => ids.has(id)).slice(0, 6);
   const chipRow = h('div', { class: 'chips', role: 'group', 'aria-label': 'Common categories' });
+  // A category added here is saved right away, picked, and shown first among the chips.
+  const addCategory = (name) => {
+    const id = slugify(name, usedCategoryIds(ctx.data));
+    ctx.update((d) => { d.categories.push({ id, name, kind: 'want' }); });
+    ids.add(id);
+    category.append(h('option', { value: id }, name));
+    category.value = id;
+    categoryChosen = true;
+    top.unshift(id);
+    if (top.length > 6) top.pop();
+    renderChips();
+    toast(`Added the category "${name}".`);
+  };
+  const newCategory = newCategoryChip('New category name', addCategory);
   const renderChips = () => fill(chipRow, top.map((id) => h('button', {
     type: 'button',
     class: ['chip', category.value === id && 'active'],
     'aria-pressed': String(category.value === id),
     onclick: () => { category.value = id; categoryChosen = true; renderChips(); },
-  }, categoryName(data, id))));
+  }, categoryName(data, id))), newCategory);
+
+  // Income type (Vipps, birthday money, ...): all of them as chips, plus "+ New".
+  let incomeType = tx.type === 'income' ? tx.categoryId : 'income';
+  const incomeChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Income type' });
+  const addIncomeType = (name) => {
+    const id = slugify(name, usedCategoryIds(ctx.data), 'in-');
+    ctx.update((d) => {
+      const list = d.incomeCategories;
+      // New types go before "Other income", which stays last.
+      const at = list.findIndex((c) => c.id === 'income');
+      list.splice(at < 0 ? list.length : at, 0, { id, name });
+    });
+    incomeType = id;
+    renderIncomeChips();
+    toast(`Added the income type "${name}".`);
+  };
+  const newIncomeType = newCategoryChip('New income type', addIncomeType);
+  const renderIncomeChips = () => fill(incomeChips, incomeCategoryOptions(ctx.data).map(([id, name]) => h('button', {
+    type: 'button',
+    class: ['chip', incomeType === id && 'active'],
+    'aria-pressed': String(incomeType === id),
+    onclick: () => { incomeType = id; renderIncomeChips(); },
+  }, name)), newIncomeType);
+  renderIncomeChips();
+  const incomeField = h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'Income type'), incomeChips);
   category.addEventListener('change', () => { categoryChosen = true; renderChips(); });
   renderChips();
 
@@ -172,12 +244,13 @@ export function transactionDialog(ctx, existing) {
   amount.addEventListener('input', updateRest);
   refund.box.addEventListener('change', () => { if (refund.box.checked) parts = null; renderSplit(); });
   const incomeHint = h('p', { class: 'field-hint' },
-    'Use this for one-off income like a gift, side job or tax refund. Your regular paycheck is already counted from Bills & income.');
+    'Use this for one-off income like Vipps, a gift or a tax refund. Your regular paycheck is already counted from Bills & income.');
   const sync = () => {
     categoryField.hidden = type !== 'expense';
     refund.el.hidden = type !== 'expense';
     renderSplit();
     incomeHint.hidden = type !== 'income';
+    incomeField.hidden = type !== 'income';
     if (pickRow) pickRow.hidden = type !== 'expense';
     checkPayment();
   };
@@ -189,6 +262,7 @@ export function transactionDialog(ctx, existing) {
     h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'What for'), note, pickRow),
     paymentHint,
     categoryField,
+    incomeField,
     splitToggle,
     splitHost,
     h('div', { class: 'field full' }, h('span', { class: 'field-label' }, 'Date'), h('div', { class: 'row date-row' }, dateChips, date)),
@@ -240,7 +314,7 @@ export function transactionDialog(ctx, existing) {
       date: date.value,
       type,
       amount: type === 'expense' && refund.box.checked ? -cents : splitting ? cents - partCents() : cents,
-      categoryId: type === 'income' ? 'income' : category.value,
+      categoryId: type === 'income' ? incomeType : category.value,
       note: note.value.trim().slice(0, 140),
     };
     // A split (or a split being undone) replaces the whole group at once.
@@ -271,7 +345,7 @@ export function transactionDialog(ctx, existing) {
         run: () => ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.splitId !== record.splitId); }),
       });
     } else {
-      const what = type === 'income' ? 'one-off income' : categoryName(ctx.data, record.categoryId);
+      const what = categoryName(ctx.data, record.categoryId);
       toast(`Added ${money(record.amount)} · ${what}.`, 'info', 0, {
         label: 'Undo',
         run: () => ctx.update((d) => { d.transactions = d.transactions.filter((t) => t.id !== record.id); }),
@@ -321,6 +395,47 @@ function stillToPay(ctx) {
         : h('button', { type: 'button', class: 'btn btn-sm', 'aria-label': `Record payment to ${p.name}`, onclick: () => recordPaymentDialog(ctx, p.id) }, 'Record')))));
 }
 
+/**
+ * The month as a donut: where the money went (by category) or where it came from
+ * (by income type). Tapping a name in the legend lists just those entries below.
+ * On a computer it is a card; on a phone (compact) it sits in the folded totals line.
+ */
+function breakdownCard(ctx, pick, { compact = false } = {}) {
+  const { data, month } = ctx;
+  const host = h('div', { class: 'tx-chart-body' });
+  const title = h(compact ? 'h3' : 'h2', { class: compact ? 'tx-chart-title' : null });
+  const billsBox = checkbox('Include bills', breakdown.bills);
+  const render = () => {
+    const out = breakdown.mode === 'out';
+    title.textContent = out ? 'Where your money went' : 'Where your money came from';
+    billsBox.el.hidden = !out;
+    const rows = (out ? spendingBreakdown(data, month, { bills: breakdown.bills }) : incomeBreakdown(data.transactions, month))
+      .map((r) => ({ ...r, name: categoryName(data, r.id) }));
+    const note = out
+      ? `${breakdown.bills ? 'Spending and bills marked paid' : 'Day-to-day spending'} in ${monthLabel(month)}, by category.`
+      : `One-off income in ${monthLabel(month)}, by type. Your regular pay is under Bills & income.`;
+    fill(host,
+      h('p', { class: 'small muted' }, note),
+      rows.length
+        ? donutChart({
+          slices: pieSlices(rows),
+          format: (v) => money(v, { whole: true }),
+          centerLabel: out ? 'spent' : 'came in',
+          label: `${title.textContent}, ${monthLabel(month)}: ${rows.map((r) => `${r.name} ${money(r.value)}`).join('; ')}`,
+          onPick: (slice) => pick(slice.id, out),
+        })
+        : h('p', { class: 'empty' }, out ? `No spending in ${monthLabel(month)} yet.` : `No one-off income in ${monthLabel(month)} yet.`));
+  };
+  billsBox.box.addEventListener('change', () => { breakdown.bills = billsBox.box.checked; render(); });
+  const controls = h('div', { class: 'row between tx-chart-controls' },
+    segmented(compact ? 'tx-breakdown-phone' : 'tx-breakdown', [['out', 'Money out'], ['in', 'Money in']], breakdown.mode, (v) => { breakdown.mode = v; render(); }),
+    billsBox.el);
+  render();
+  return compact
+    ? h('div', { class: 'tx-chart-phone' }, title, controls, host)
+    : h('section', { class: 'card tx-chart' }, h('div', { class: 'card-head' }, title), controls, host);
+}
+
 export function transactionsView(ctx) {
   const { data, month } = ctx;
   const listHost = h('div');
@@ -368,7 +483,10 @@ export function transactionsView(ctx) {
   const typeFilter = select([['', 'Everything'], ...Object.entries(KIND_LABELS).map(([k, label]) => [k, k === 'bill' ? 'Bills' : k === 'debt' ? 'Debt payments' : label])],
     filters.type, { 'aria-label': 'Show' });
   typeFilter.addEventListener('change', () => { filters.type = typeFilter.value; shown = PAGE_SIZE; renderList(); });
-  const categoryFilter = select([['', 'All categories'], ...categoryOptions(data)], filters.category, { 'aria-label': 'Filter by category' });
+  const categoryFilter = select([
+    ['', 'All categories'], ...categoryOptions(data),
+    ...incomeCategoryOptions(data).map(([id, name]) => [id, `Income: ${name}`]),
+  ], filters.category, { 'aria-label': 'Filter by category' });
   categoryFilter.addEventListener('change', () => { filters.category = categoryFilter.value; shown = PAGE_SIZE; renderList(); });
   const scopeFilter = select([['month', monthLabel(month)], ['all', 'All months']], filters.scope, { 'aria-label': 'Which months' });
   scopeFilter.addEventListener('change', () => { filters.scope = scopeFilter.value; shown = PAGE_SIZE; renderList(); });
@@ -387,8 +505,27 @@ export function transactionsView(ctx) {
       h('span', { class: 'strong' }, `Spent ${money(totals.spent, { whole: true })}`),
       [['Bills', totals.bills], ['Debt', totals.debt], ['Saved', totals.saved]]
         .filter(([, v]) => v).map(([label, v]) => ` · ${label} ${money(v, { whole: true })}`)),
-    glanceStats());
+    glanceStats(),
+    breakdownCard(ctx, (id, out) => pick(id, out), { compact: true }));
 
+  // A name tapped in the chart's legend: list this month's entries in it.
+  const listCard = h('div', { class: 'tx-list' });
+  const pick = (categoryId, out) => {
+    filters.category = categoryId;
+    filters.type = out ? '' : 'income';
+    filters.scope = 'month';
+    categoryFilter.value = categoryId;
+    typeFilter.value = filters.type;
+    scopeFilter.value = 'month';
+    shown = PAGE_SIZE;
+    renderList();
+    glanceLine.open = false;
+    listCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  listCard.append(card(null, null,
+    h('div', { class: 'toolbar' }, search, typeFilter, categoryFilter, scopeFilter),
+    listHost));
   renderList();
   return h('div', { class: 'stack-lg tx-page' },
     glance,
@@ -400,9 +537,8 @@ export function transactionsView(ctx) {
         h('button', { type: 'button', class: 'btn', onclick: () => exportActivity(data) }, icon('download'), 'Export'),
         h('button', { type: 'button', class: 'btn btn-primary', onclick: () => transactionDialog(ctx) }, icon('plus'), 'Add'))),
     month === monthOf(ctx.today) ? h('div', { class: 'tx-due' }, stillToPay(ctx)) : null,
-    h('div', { class: 'tx-list' }, card(null, null,
-      h('div', { class: 'toolbar' }, search, typeFilter, categoryFilter, scopeFilter),
-      listHost)));
+    breakdownCard(ctx, pick),
+    listCard);
 }
 
 function exportActivity(data) {

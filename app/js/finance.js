@@ -91,6 +91,36 @@ export function spendingByCategory(transactions, key) {
   return out;
 }
 
+/** Biggest first, and only what's above zero (refunds can bring a category to zero). */
+function sortedEntries(totals) {
+  return Object.entries(totals)
+    .filter(([, value]) => value > 0)
+    .map(([id, value]) => ({ id, value }))
+    .sort((a, b) => b.value - a.value || a.id.localeCompare(b.id));
+}
+
+/**
+ * Where a month's money went, by category: day-to-day spending (refunds net off) plus,
+ * unless bills is false, the bills marked paid that month - the same money the
+ * Transactions page lists.
+ */
+export function spendingBreakdown(data, key, { bills = true } = {}) {
+  const totals = {};
+  for (const a of moneyActivity(data, { from: `${key}-01`, to: `${key}-31` })) {
+    if (a.kind === 'expense' || (bills && a.kind === 'bill')) totals[a.categoryId] = (totals[a.categoryId] || 0) + a.amount;
+  }
+  return sortedEntries(totals);
+}
+
+/** A month's one-off income by income type (regular pay is counted separately). */
+export function incomeBreakdown(transactions, key) {
+  const totals = {};
+  for (const t of transactions) {
+    if (t.type === 'income' && t.date.startsWith(key)) totals[t.categoryId] = (totals[t.categoryId] || 0) + t.amount;
+  }
+  return sortedEntries(totals);
+}
+
 export function monthTotals(transactions, key) {
   let income = 0;
   let expense = 0;

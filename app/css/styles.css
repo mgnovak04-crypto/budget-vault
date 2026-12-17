@@ -840,6 +840,40 @@ details.disclosure[open] > summary { margin-bottom: 8px; }
 .s5 { background: var(--series-5); } .s6 { background: var(--series-6); }
 .s7 { background: var(--series-7); } .s8 { background: var(--series-8); }
 .s-context { background: var(--context); }
+
+/* Donut: slices in palette order, a hairline gap in the page color between them. */
+.p1 { background: var(--series-1); } .p2 { background: var(--series-2); }
+.p3 { background: var(--series-3); } .p4 { background: var(--series-4); }
+.p5 { background: var(--series-5); } .p6 { background: var(--series-6); }
+.p7 { background: var(--series-7); } .p-muted { background: var(--chart-muted); }
+.chart .pie-slice { stroke: var(--surface); stroke-width: 2; stroke-linejoin: round; cursor: default; outline: none; }
+.chart .pie-slice:hover, .chart .pie-slice:focus-visible { opacity: 0.82; }
+.chart .pie-slice.p1 { fill: var(--series-1); } .chart .pie-slice.p2 { fill: var(--series-2); }
+.chart .pie-slice.p3 { fill: var(--series-3); } .chart .pie-slice.p4 { fill: var(--series-4); }
+.chart .pie-slice.p5 { fill: var(--series-5); } .chart .pie-slice.p6 { fill: var(--series-6); }
+.chart .pie-slice.p7 { fill: var(--series-7); } .chart .pie-slice.p-muted { fill: var(--chart-muted); }
+.chart text.pie-total { fill: var(--ink); font-size: 19px; font-weight: 650; }
+.chart text.pie-caption { font-size: 12px; }
+.pie { display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 420px); gap: 18px 24px; align-items: center; }
+.pie-chart { max-width: 210px; margin: 0 auto; }
+.pie-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 0.86rem; }
+.pie-legend li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 3.2em; gap: 8px; align-items: center; }
+.pie-legend .name { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pie-legend .value { font-weight: 620; font-variant-numeric: tabular-nums; }
+.pie-legend .share { color: var(--ink-3, var(--ink-2)); text-align: right; font-variant-numeric: tabular-nums; }
+/* On a phone the chart opens from the folded totals line instead of taking a card. */
+.tx-chart-phone { margin-top: 16px; }
+.tx-chart-title { font-size: 1rem; margin: 0 0 10px; }
+@media (max-width: 860px) { .tx-page > .tx-chart { display: none; } }
+.new-category { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.new-category .input { width: 13em; max-width: 100%; }
+.chip-new { border-style: dashed; }
+.tx-chart-controls { flex-wrap: wrap; gap: 10px 16px; margin-bottom: 8px; }
+.pie-legend .link-btn { text-align: left; padding: 0; font: inherit; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--grid); text-underline-offset: 3px; }
+@media (max-width: 560px) {
+  .pie { grid-template-columns: 1fr; }
+  .pie-chart { max-width: 190px; }
+}
 .s-critical { background: var(--critical); }
 
 .flowbar { display: flex; gap: 2px; height: 18px; border-radius: 4px; overflow: hidden; background: var(--surface); }

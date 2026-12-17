@@ -137,6 +137,12 @@ function propose(p, data, existing) {
   return p;
 }
 
+/** Money in that mentions Vipps is filed as Vipps (if that type still exists), the rest as Other income. */
+export function incomeTypeFor(data, note) {
+  const vipps = (data.incomeCategories || []).some((c) => c.id === 'in-vipps');
+  return vipps && /vipps/i.test(note || '') ? 'in-vipps' : 'income';
+}
+
 /**
  * Turns parsed CSV rows into proposals.
  *   mapping: { date, description, amount, debit, credit, dateFormat, signMode, hasHeader }
@@ -241,7 +247,7 @@ export function applyImport(data, proposals, makeId) {
     if (!p.valid || !p.include) continue;
     if (p.action === 'expense' || p.action === 'income') {
       const id = makeId();
-      data.transactions.push({ id, date: p.date, type: p.action, amount: p.amount, categoryId: p.action === 'income' ? 'income' : p.categoryId, note: p.note });
+      data.transactions.push({ id, date: p.date, type: p.action, amount: p.amount, categoryId: p.action === 'income' ? incomeTypeFor(data, p.note) : p.categoryId, note: p.note });
       receipt.transactions.push(id);
       receipt.counts[p.action] += 1;
     } else if (p.action === 'bill') {
