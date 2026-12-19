@@ -656,9 +656,10 @@ async function importDialog(ctx) {
       [counts.bill, 'bill paid', 'bills paid'],
       [counts.debt, 'debt payment'],
       [counts.saving, 'savings entry', 'savings entries'],
+      [counts.pay, 'payday', 'paydays'],
     ].filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many)).join(', ');
     const refresh = () => {
-      const counts = { expense: 0, income: 0, bill: 0, debt: 0, saving: 0 };
+      const counts = { expense: 0, income: 0, bill: 0, debt: 0, saving: 0, pay: 0 };
       for (const p of valid) if (p.include) counts[p.action] += 1;
       const n = Object.values(counts).reduce((a, b) => a + b, 0);
       const skipped = valid.length - n;

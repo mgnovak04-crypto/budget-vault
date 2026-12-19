@@ -4,7 +4,7 @@ import {
   simulatePayoff, comparePayoff, extraScenarios, billDueOn, upcomingPayments, forecastYear, billAmountInMonth,
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
-  payDates, payPeriod, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
+  payDates, payPeriod, paydaysFor, paydayDueFor, payExpectedSoon, recordPayArrival, arrivalsAfterScheduleChange, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
   scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay, budgetRows, carriedInto,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
@@ -637,4 +637,66 @@ test('pie slices: seven colors, then one muted slice for everything else', () =>
   assert.equal(eight.length, 8);
   assert.equal(eight[7].name, 'c7');
   assert.equal(eight[7].cls, 'p-muted');
+});
+
+test('pay that arrives early starts the pay period that day, until the next payday', () => {
+  const data = createEmptyData();
+  data.incomes = [salary()];
+  // Payday is Tuesday 15 December. Before the pay is recorded, Monday the 14th is still November's period.
+  let p = payPeriod(data, '2026-12-14');
+  assert.equal(p.start, '2026-11-13');
+  assert.equal(p.end, '2026-12-15');
+  // The pay came on the 14th: the period runs from the 14th to 15 January, with that pay in it.
+  recordPayArrival(data.incomes[0], '2026-12-15', '2026-12-14');
+  p = payPeriod(data, '2026-12-14');
+  assert.equal(p.start, '2026-12-14');
+  assert.equal(p.end, '2027-01-15');
+  assert.equal(p.paychecks, 32000_00);
+  // And it stays that way through the month.
+  assert.equal(payPeriod(data, '2027-01-14').start, '2026-12-14');
+  assert.equal(payPeriod(data, '2027-01-15').start, '2027-01-15');
+});
+
+test('"Pay arrived" is offered in the days before payday, until it is recorded', () => {
+  const income = salary();
+  assert.equal(payExpectedSoon(income, '2026-12-10'), '2026-12-15');
+  assert.equal(payExpectedSoon(income, '2026-12-08'), null, 'a week before: too early');
+  assert.equal(payExpectedSoon(income, '2026-12-15'), null, 'on payday itself the period has started');
+  recordPayArrival(income, '2026-12-15', '2026-12-11');
+  assert.equal(payExpectedSoon(income, '2026-12-12'), null);
+  assert.deepEqual(income.arrivals, [{ due: '2026-12-15', date: '2026-12-11' }]);
+  // Recording again for the same payday replaces it.
+  recordPayArrival(income, '2026-12-15', '2026-12-14');
+  assert.deepEqual(income.arrivals, [{ due: '2026-12-15', date: '2026-12-14' }]);
+});
+
+test('the payday a pay stands for: the next within 10 days, or one just before when it is late', () => {
+  assert.equal(paydayDueFor(salary(), '2026-12-13'), '2026-12-15');
+  assert.equal(paydayDueFor(salary(), '2026-12-15'), '2026-12-15');
+  assert.equal(paydayDueFor(salary(), '2026-12-17'), '2026-12-15');
+  assert.equal(paydayDueFor(salary(), '2026-12-01'), null);
+});
+
+test('a new job paid on the 20th: one longer period from the last old pay to the first new one', () => {
+  const old = salary();
+  // Changed on 5 January; the last pay on the 15th comes 15 January, the first on the 20th in February.
+  const changed = { ...old, payDay: 20, since: '2027-02-20', arrivals: arrivalsAfterScheduleChange(old, '2027-01-05', '2027-01-15') };
+  assert.deepEqual(changed.arrivals.map((a) => a.date), ['2026-11-13', '2026-12-15', '2027-01-15']);
+  const data = createEmptyData();
+  data.incomes = [changed];
+  let p = payPeriod(data, '2027-01-10');
+  assert.equal(p.start, '2026-12-15');
+  assert.equal(p.end, '2027-01-15');
+  p = payPeriod(data, '2027-01-25');
+  assert.equal(p.start, '2027-01-15');
+  assert.equal(p.end, '2027-02-19', '20 February 2027 is a Saturday: paid the Friday before');
+  assert.equal(p.paychecks, 32000_00, 'one pay in the longer period');
+  // No pay on 20 January: the new day only counts from the first new payday.
+  assert.deepEqual(paydaysFor(changed, '2027-01-01', '2027-02-01'), ['2027-01-15']);
+  assert.equal(payPeriod(data, '2027-02-22').start, '2027-02-19');
+  assert.equal(payPeriod(data, '2027-02-22').end, '2027-03-19');
+  // Early pay works the same on the new day.
+  recordPayArrival(changed, '2027-03-19', '2027-03-17');
+  assert.equal(payPeriod(data, '2027-03-17').start, '2027-03-17');
+  assert.equal(payPeriod(data, '2027-03-17').end, '2027-04-20');
 });

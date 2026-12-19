@@ -3,16 +3,20 @@
 //   - a bill being paid: it marks the bill paid for that month, with the bank's date
 //     and amount (replacing a quicker "Mark paid" from the app);
 //   - a debt payment: it is recorded on the debt and comes off its balance;
-//   - money moved to (or taken from) a savings goal.
+//   - money moved to (or taken from) a savings goal;
+//   - your regular pay arriving: it records the day it came, so the pay period starts
+//     then (pay due the 15th that comes on the 13th). It isn't added as income again.
 // Rows are recognized by name, by what you chose for the same bank text before
 // (learned "aliases"), or for larger bills by an exact amount. Anything that looks
 // like a duplicate, a transfer between your own accounts, or your regular pay is
 // proposed but left unticked, so nothing is counted twice.
 // Pure functions over the data model (no DOM); tested in tests/bankimport.test.js.
 
-import { parseMoney, monthLabel } from './format.js';
+import { parseMoney, monthLabel, dateLabel } from './format.js';
 import { parseDate, merchantKey, guessCategory, categoryHistory } from './csv.js';
-import { addMonths, billDueDate, billPayment, daysBetween, monthOf } from './finance.js';
+import {
+  addMonths, billDueDate, billPayment, daysBetween, monthOf, hasPaySchedule, paydayDueFor, recordPayArrival,
+} from './finance.js';
 
 const TRANSFER = /transfer|xfer|zelle to|payment thank you|autopay payment|online payment|credit card payment|card payment|overf[øo]r|överför|egne kontoer/;
 const CARD_PAYMENT = /visa|mastercard|master card|kredittkort|credit card|card payment|amex|american express/;
@@ -91,6 +95,20 @@ function aim(p, data, action, item, matchedBy) {
     } else {
       p.reason = `Records a payment to ${item.name}`;
     }
+  } else if (action === 'pay') {
+    const due = paydayDueFor(item, p.date);
+    p.due = due;
+    if (!due) {
+      p.include = false;
+      p.reason = `Not near a ${item.name} payday`;
+    } else if ((item.arrivals || []).some((a) => a.due === due && a.date === p.date)) {
+      p.include = false;
+      p.reason = `Already recorded: ${item.name} pay came ${dateLabel(p.date)}`;
+    } else {
+      p.reason = p.date < due
+        ? `${item.name} pay came early (due ${dateLabel(due)}): the pay period starts ${dateLabel(p.date)}`
+        : `${item.name} pay arrived ${dateLabel(p.date)}`;
+    }
   } else if (action === 'saving') {
     const signed = p.type === 'expense' ? p.amount : -p.amount;
     if (item.contributions.some((x) => x.amount === signed && near(x.date, p.date))) {
@@ -130,6 +148,13 @@ function propose(p, data, existing) {
     return skip('Looks like a transfer or card payment');
   }
   if (p.type === 'income') {
+    // Your regular pay: by name, by a bank text you chose before, or by an amount close
+    // to it in the days around payday.
+    const paid = data.incomes.filter((i) => hasPaySchedule(i) && i.amount > 0);
+    const byText = findByText(paid, p.note);
+    if (byText) return aim(p, data, 'pay', byText.item, byText.by);
+    const byAmount = paid.find((i) => Math.abs(p.amount - i.amount) <= i.amount * 0.15 && paydayDueFor(i, p.date));
+    if (byAmount) return aim(p, data, 'pay', byAmount, 'amount');
     return skip(data.incomes.length
       ? 'Income: your regular pay is already counted under Bills & income'
       : 'Income: add your regular pay under Bills & income, or tick this to count it as one-off income');
@@ -212,6 +237,7 @@ export function importChoices(p, data) {
     for (const d of data.debts) if (d.balance > 0 || d.id === p.targetId) out.push([`debt:${d.id}`, `Debt payment: ${d.name}`]);
   }
   for (const g of data.goals) out.push([`saving:${g.id}`, p.type === 'expense' ? `Savings: ${g.name}` : `Taken from savings: ${g.name}`]);
+  if (p.type === 'income') for (const i of data.incomes) if (hasPaySchedule(i)) out.push([`pay:${i.id}`, `Pay arrived: ${i.name}`]);
   return out;
 }
 
@@ -222,13 +248,13 @@ export function choiceOf(p) {
 /** Applies a choice from the review screen (the value of importChoices) to a proposal. */
 export function retarget(p, value, data) {
   const [action, targetId] = value.split(':');
-  const list = { bill: data.bills, debt: data.debts, saving: data.goals }[action];
+  const list = { bill: data.bills, debt: data.debts, saving: data.goals, pay: data.incomes }[action];
   const item = list?.find((x) => x.id === targetId);
   if (item) return aim(p, data, action, item, 'user');
   return Object.assign(p, { action: p.type, targetId: null, month: null, matchedBy: 'user', include: true, reason: '' });
 }
 
-/** Remembers a bank text for a bill, debt or goal chosen by amount, card or by hand. */
+/** Remembers a bank text for a bill, debt, goal or pay chosen by amount, card or by hand. */
 function learn(target, p) {
   if (p.matchedBy === 'name' || p.matchedBy === 'alias') return;
   const key = bankTextKey(p.note);
@@ -241,7 +267,7 @@ function learn(target, p) {
  * `undoImport`, and counts by action.
  */
 export function applyImport(data, proposals, makeId) {
-  const receipt = { transactions: [], debtPayments: [], contributions: [], bills: [], counts: { expense: 0, income: 0, bill: 0, debt: 0, saving: 0 } };
+  const receipt = { transactions: [], debtPayments: [], contributions: [], bills: [], arrivals: [], counts: { expense: 0, income: 0, bill: 0, debt: 0, saving: 0, pay: 0 } };
   const billGroups = new Map();
   for (const p of proposals) {
     if (!p.valid || !p.include) continue;
@@ -263,6 +289,13 @@ export function applyImport(data, proposals, makeId) {
       receipt.debtPayments.push({ debtId: debt.id, id });
       receipt.counts.debt += 1;
       learn(debt, p);
+    } else if (p.action === 'pay') {
+      const income = data.incomes.find((i) => i.id === p.targetId);
+      if (!income || !p.due) continue;
+      receipt.arrivals.push({ incomeId: income.id, before: structuredClone(income.arrivals || []) });
+      recordPayArrival(income, p.due, p.date);
+      receipt.counts.pay += 1;
+      learn(income, p);
     } else if (p.action === 'saving') {
       const goal = data.goals.find((g) => g.id === p.targetId);
       if (!goal) continue;
@@ -306,6 +339,11 @@ export function undoImport(data, receipt) {
   for (const { goalId, id } of receipt.contributions) {
     const goal = data.goals.find((g) => g.id === goalId);
     if (goal) goal.contributions = goal.contributions.filter((x) => x.id !== id);
+  }
+  // Paydays: back to what was recorded before, the first change of each income first.
+  for (const { incomeId, before } of [...(receipt.arrivals || [])].reverse()) {
+    const income = data.incomes.find((i) => i.id === incomeId);
+    if (income) income.arrivals = before;
   }
   for (const { billId, month, wasPaid, before } of receipt.bills) {
     const bill = data.bills.find((b) => b.id === billId);

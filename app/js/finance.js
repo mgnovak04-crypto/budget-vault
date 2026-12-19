@@ -690,6 +690,71 @@ export function payDates(income, from, to) {
   return [...new Set(paid)].filter((d) => d >= from && d < to).sort();
 }
 
+/** Scheduled paydays, leaving out the ones before the schedule's start (income.since). */
+function scheduledPaydays(income, from, to) {
+  const dates = payDates(income, from, to);
+  // A first payday on a weekend can be paid the Friday before: allow for that.
+  return income.since ? dates.filter((d) => d >= addDays(income.since, -3)) : dates;
+}
+
+/**
+ * The days pay arrives, from `from` (inclusive) to `to` (exclusive): the schedule, with
+ * each payday moved to the day it actually arrived when that was recorded (pay that
+ * comes on the 13th instead of the 15th), plus recorded paydays that are no longer on
+ * the schedule (the last pay from an old job).
+ */
+export function paydaysFor(income, from, to) {
+  if (from >= to) return [];
+  const arrivals = income.arrivals || [];
+  const arrived = new Map(arrivals.map((a) => [a.due, a.date]));
+  const scheduled = scheduledPaydays(income, addDays(from, -35), addDays(to, 35));
+  const onSchedule = new Set(scheduled);
+  const dates = scheduled.map((d) => arrived.get(d) || d);
+  for (const a of arrivals) {
+    if (!onSchedule.has(a.due) && !scheduledPaydays(income, a.due, addDays(a.due, 1)).length) dates.push(a.date);
+  }
+  return [...new Set(dates)].filter((d) => d >= from && d < to).sort();
+}
+
+/**
+ * The scheduled payday that pay arriving on `date` stands for: the next one within 10
+ * days (pay that came early), or else the one up to 5 days before (pay that came late).
+ */
+export function paydayDueFor(income, date) {
+  return scheduledPaydays(income, date, addDays(date, 11))[0]
+    || scheduledPaydays(income, addDays(date, -5), date).pop()
+    || null;
+}
+
+export const PAY_EARLY_DAYS = 6; // "Pay arrived" is offered this many days before payday
+
+/**
+ * The coming payday whose pay may already have arrived, while it's within
+ * PAY_EARLY_DAYS days and not recorded yet; null otherwise.
+ */
+export function payExpectedSoon(income, todayIso) {
+  if (!hasPaySchedule(income)) return null;
+  const due = scheduledPaydays(income, addDays(todayIso, 1), addDays(todayIso, PAY_EARLY_DAYS + 1))[0];
+  if (!due || (income.arrivals || []).some((a) => a.due === due)) return null;
+  return due;
+}
+
+/** Records that the pay due on `due` arrived on `date` (mutates the income). */
+export function recordPayArrival(income, due, date) {
+  income.arrivals = [...(income.arrivals || []).filter((a) => a.due !== due), { due, date }]
+    .sort((a, b) => a.due.localeCompare(b.due)).slice(-36);
+}
+
+/**
+ * A change of payday (a new job): the old schedule's paydays up to and including
+ * lastOld are kept as recorded paydays of their own, so the pay period runs from the
+ * last old pay to the first new one. Returns the arrivals for the changed income.
+ */
+export function arrivalsAfterScheduleChange(oldIncome, todayIso, lastOld) {
+  if (!lastOld) return [];
+  return paydaysFor(oldIncome, addDays(todayIso, -62), addDays(lastOld, 1)).map((d) => ({ due: d, date: d }));
+}
+
 const PERIOD_SPAN = { weekly: 10, biweekly: 17, semimonthly: 20, monthly: 35, quarterly: 95, yearly: 370 };
 
 /**
@@ -704,15 +769,17 @@ export function payPeriod(data, todayIso) {
   if (!scheduled.length) return null;
   const main = scheduled.reduce((a, b) => (toMonthly(b.amount, b.frequency) > toMonthly(a.amount, a.frequency) ? b : a));
   const span = PERIOD_SPAN[main.frequency];
-  const start = payDates(main, addDays(todayIso, -span), addDays(todayIso, 1)).pop();
-  const end = payDates(main, addDays(todayIso, 1), addDays(todayIso, span + 1))[0];
+  // A changed schedule can leave a longer gap (last pay at the old job to the first
+  // at the new one), so look a little further both ways.
+  const start = paydaysFor(main, addDays(todayIso, -span - 62), addDays(todayIso, 1)).pop();
+  const end = paydaysFor(main, addDays(todayIso, 1), addDays(todayIso, span + 62))[0];
   if (!start || !end) return null;
   const factor = 1 / FREQUENCIES[main.frequency].perMonth;
   const within = (iso) => iso >= start && iso < end;
   const share = (monthly) => Math.round(monthly * factor);
 
   const paychecks = sum(data.incomes, (i) => (hasPaySchedule(i)
-    ? payDates(i, start, end).length * i.amount
+    ? paydaysFor(i, start, end).length * i.amount
     : share(toMonthly(i.amount, i.frequency))));
   const extraIncome = sum(data.transactions, (t) => (t.type === 'income' && within(t.date) ? t.amount : 0));
   const spending = sum(data.transactions, (t) => (t.type === 'expense' && within(t.date) ? t.amount : 0));

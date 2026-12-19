@@ -865,6 +865,7 @@ details.disclosure[open] > summary { margin-bottom: 8px; }
 .tx-chart-phone { margin-top: 16px; }
 .tx-chart-title { font-size: 1rem; margin: 0 0 10px; }
 @media (max-width: 860px) { .tx-page > .tx-chart { display: none; } }
+.payday-early { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
 .new-category { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .new-category .input { width: 13em; max-width: 100%; }
 .chip-new { border-style: dashed; }

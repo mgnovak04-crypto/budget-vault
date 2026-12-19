@@ -137,6 +137,18 @@ function arrayOf(value, mapper, limit = 100_000) {
   }
   return out;
 }
+function payArrivals(value) {
+  if (!Array.isArray(value)) return [];
+  const byDue = new Map();
+  for (const a of value.slice(-100)) {
+    const due = isoDate(a?.due);
+    const date = isoDate(a?.date);
+    if (!due || !date || Math.abs(Date.parse(date) - Date.parse(due)) > 31 * 86_400_000) continue;
+    byDue.set(due, { due, date });
+  }
+  return [...byDue.values()].sort((a, b) => a.due.localeCompare(b.due)).slice(-36);
+}
+
 /**
  * Bank-statement texts learned for a bill, debt or goal (see csv.js merchantKey), so
  * the next import recognizes a payment whose text doesn't contain its name.
@@ -250,6 +262,13 @@ export function normalizeData(raw) {
     payDay: intIn(i.payDay, 0, 31, 0),
     payDate: isoDate(i.payDate) || '',
     payEarly: i.payEarly !== false,
+    // Days pay actually arrived: { due: the scheduled payday it stands for, date }. Pay
+    // that comes early starts the pay period on the day it came.
+    arrivals: payArrivals(i.arrivals),
+    // The first payday on this schedule (after a change of job or payday): scheduled
+    // paydays before it are ignored, and recorded arrivals stand on their own.
+    since: isoDate(i.since) || '',
+    aliases: aliases(i.aliases),
   }), 200));
 
   data.bills = dedupeIds(arrayOf(src.bills, (b) => {
