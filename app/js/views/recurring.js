@@ -2,7 +2,7 @@ import { h, icon, modal, field, input, moneyInput, select, checkbox, errorText, 
 import { money, parseMoney, centsToInput, dateLabel, monthName } from '../format.js';
 import {
   toMonthly, recurringIncome, fixedBills, monthOf, detectRecurringCharges, payDates, hasPaySchedule, addDays,
-  twiceMonthlyDays, billPayment, addMonths,
+  twiceMonthlyDays, billPayment, addMonths, paydaysFor, recordPayArrival, arrivalsAfterScheduleChange,
 } from '../finance.js';
 import { categoryName, categoryOptions, uid, applyEdits } from '../store.js';
 import {
@@ -17,8 +17,111 @@ const BY_DAY = new Set(['monthly', 'semimonthly']);
 
 /** The next payday after today, e.g. "Tue, 15 Dec", or '' when not set. */
 export function nextPayLabel(income, today) {
-  const [next] = payDates(income, addDays(today, 1), addDays(today, 400));
+  const [next] = paydaysFor(income, addDays(today, 1), addDays(today, 400));
   return next ? dateLabel(next, { weekday: true }) : '';
+}
+
+/**
+ * Pay came before payday (the 13th instead of the 15th): record the day, so the pay
+ * period starts then and runs to the next payday.
+ */
+export function payArrivedDialog(ctx, incomeId, due) {
+  const income = ctx.data.incomes.find((i) => i.id === incomeId);
+  if (!income) return;
+  const earliest = addDays(due, -10);
+  const latest = ctx.today < due ? ctx.today : due;
+  const date = input({ type: 'date', required: true, value: latest, min: earliest, max: latest, 'aria-label': 'Day the pay arrived' });
+  const error = errorText();
+  const form = h('form', { class: 'stack', novalidate: true },
+    h('p', {}, `Your ${income.name} pay is due ${dateLabel(due, { weekday: true })}. If it has already come, the money until payday is counted from that day until your next payday.`),
+    field('It arrived on', date),
+    error,
+    h('div', { class: 'modal-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Pay arrived')));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value) || date.value < earliest || date.value > latest) {
+      error.textContent = `Choose a day from ${dateLabel(earliest)} to ${dateLabel(latest)}.`;
+      return;
+    }
+    const before = structuredClone(income.arrivals || []);
+    ctx.update((d) => {
+      const target = d.incomes.find((i) => i.id === incomeId);
+      if (target) recordPayArrival(target, due, date.value);
+    });
+    dlg.close();
+    toast(`${income.name} pay recorded for ${dateLabel(date.value)}.`, 'info', 0, {
+      label: 'Undo',
+      run: () => ctx.update((d) => { const target = d.incomes.find((i) => i.id === incomeId); if (target) target.arrivals = before; }),
+    });
+  });
+  const dlg = modal('Pay arrived', form);
+}
+
+/**
+ * A new payday (a new job, or the employer moves it). Asks for the first pay on the new
+ * day and the last on the old one, so the month you switch is one longer pay period.
+ * Early pay keeps working the same way on the new day.
+ */
+export function changePaydayDialog(ctx, incomeId) {
+  const income = ctx.data.incomes.find((i) => i.id === incomeId);
+  if (!income) return;
+  if (!BY_DAY.has(income.frequency) || !income.payDay) { incomeDialog(ctx, income); return; }
+  const { today } = ctx;
+  const payDay = select(DAY_OPTIONS, String(income.payDay));
+  const payEarly = checkbox('If payday is a Saturday or Sunday, I\'m paid the Friday before', income.payEarly !== false);
+  const amount = moneyInput({ value: centsToInput(income.amount) });
+  const first = select([]);
+  const last = select([]);
+  const firstField = field('First pay on the new day', first);
+  const lastField = field('Last pay on the old day', last, 'Your pay period runs from this one until the first pay on the new day.');
+  const preview = h('p', { class: 'field-hint' });
+  const newSchedule = () => ({ ...income, payDay: Number(payDay.value), payEarly: payEarly.box.checked, since: '', arrivals: [] });
+  const refresh = () => {
+    const keepFirst = first.value;
+    const firsts = payDates(newSchedule(), addDays(today, 1), addDays(today, 100)).slice(0, 3);
+    first.replaceChildren(...firsts.map((d) => h('option', { value: d }, dateLabel(d, { weekday: true, year: true }))));
+    if (firsts.includes(keepFirst)) first.value = keepFirst;
+    const keepLast = last.value;
+    const lasts = paydaysFor(income, addDays(today, -45), first.value || addDays(today, 100)).reverse();
+    last.replaceChildren(...lasts.map((d) => h('option', { value: d }, dateLabel(d, { weekday: true, year: true }))));
+    if (lasts.includes(keepLast)) last.value = keepLast;
+    preview.textContent = first.value && last.value
+      ? `Pay period: ${dateLabel(last.value)} to ${dateLabel(first.value)}, then the ${ordinal(Number(payDay.value))} to the ${ordinal(Number(payDay.value))}.`
+      : '';
+  };
+  for (const el of [payDay, payEarly.box, first]) el.addEventListener('change', refresh);
+  refresh();
+  const error = errorText();
+  const form = h('form', { class: 'stack', novalidate: true },
+    h('div', { class: 'form-grid' },
+      field('New payday', payDay, 'The latest day the pay comes. Pay that comes earlier is counted from the day it arrives.'),
+      field('Take-home amount', amount, 'Change it if your new pay is different.'),
+      firstField,
+      lastField),
+    payEarly.el,
+    preview,
+    error,
+    h('div', { class: 'modal-actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Change payday')));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cents = parseMoney(amount.value);
+    if (!cents || cents <= 0) { error.textContent = 'Enter an amount greater than zero.'; return; }
+    if (!first.value || !last.value) { error.textContent = 'Choose the first pay on the new day and the last on the old one.'; return; }
+    const arrivals = arrivalsAfterScheduleChange(income, today, last.value);
+    const since = first.value;
+    const changes = { payDay: Number(payDay.value), payEarly: payEarly.box.checked, amount: cents, since, arrivals };
+    ctx.update((d) => {
+      const target = d.incomes.find((i) => i.id === incomeId);
+      if (target) Object.assign(target, changes);
+    });
+    dlg.close();
+    toast(`Payday changed to the ${ordinal(changes.payDay)}, from ${dateLabel(since)}.`);
+  });
+  const dlg = modal('Change payday', form);
 }
 
 function incomeDialog(ctx, existing) {
@@ -30,7 +133,7 @@ function incomeDialog(ctx, existing) {
   const payDay = select(PAYDAY_OPTIONS, String(item.payDay || 0));
   const payDate = input({ type: 'date', value: item.payDate || '' });
   const payEarly = checkbox('If payday is a Saturday or Sunday, I\'m paid the Friday before', item.payEarly !== false);
-  const payDayField = field('Payday', payDay, 'The day your pay arrives. The dashboard counts down to it.');
+  const payDayField = field('Payday', payDay, 'The latest day your pay arrives. If it comes earlier, tap "Pay arrived" on the dashboard.');
   const payDateField = field('A recent or coming payday', payDate, 'Every payday after it is worked out from this.');
   const preview = h('p', { class: 'field-hint' });
   const current = () => ({
@@ -68,6 +171,10 @@ function incomeDialog(ctx, existing) {
       payDayField,
       payDateField),
     payEarly.el,
+    existing && BY_DAY.has(existing.frequency) && existing.payDay
+      ? h('button', { type: 'button', class: 'link-btn', onclick: () => { dlg.close(); changePaydayDialog(ctx, existing.id); } },
+        'New job or new payday? Change it here, so the switch month counts right')
+      : null,
     preview,
     error,
     h('div', { class: 'modal-actions' },

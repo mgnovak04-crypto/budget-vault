@@ -58,12 +58,13 @@ test('statement rows become spending, bill payments, debt payments and savings',
   assert.ok(/Marks Rent paid for December 2026 \(same amount\)/.test(find(p, 'HUSLEIE').reason));
   assert.deepEqual([find(p, 'Fjordkraft').action, find(p, 'Fjordkraft').month], ['bill', '2026-12']);
   assert.deepEqual([find(p, 'VISA').action, find(p, 'VISA').targetId], ['debt', 'visa']);
-  assert.equal(find(p, 'LØNN').include, false);
+  // Regular pay on payday records the day it came (it isn't counted as income again).
+  assert.deepEqual([find(p, 'LØNN').action, find(p, 'LØNN').targetId, find(p, 'LØNN').due], ['pay', 'pay', '2026-12-15']);
   assert.deepEqual([find(p, 'Buffer').action, find(p, 'Buffer').targetId, find(p, 'Buffer').include], ['saving', 'buffer', true]);
   assert.equal(find(p, 'egne kontoer').include, false);
 
   const receipt = applyImport(data, p, makeId);
-  assert.deepEqual(receipt.counts, { expense: 1, income: 0, bill: 2, debt: 1, saving: 1 });
+  assert.deepEqual(receipt.counts, { expense: 1, income: 0, bill: 2, debt: 1, saving: 1, pay: 1 });
   assert.equal(data.transactions.length, 1, 'only the spending becomes a transaction');
   assert.deepEqual(data.bills[0].paid, { '2026-12': true });
   assert.deepEqual(data.bills[0].payments, [{ month: '2026-12', date: '2026-11-30', amount: 12000_00 }]);
@@ -125,9 +126,9 @@ test('choosing what a row is, by hand, also teaches the next import', () => {
   assert.deepEqual(data.bills[0].aliases, ['sio bolig']);
   retarget(p, 'expense', data);
   assert.deepEqual([p.action, p.targetId, p.month], ['expense', null, null]);
-  // Incoming money can only be income or taken from savings.
+  // Incoming money can only be income, taken from savings, or your pay arriving.
   const [inflow] = buildImport([['05.12.2026', 'Gave fra mormor', '500,00']], MAPPING, data);
-  assert.deepEqual(importChoices(inflow, data).map(([value]) => value), ['income', 'saving:buffer']);
+  assert.deepEqual(importChoices(inflow, data).map(([value]) => value), ['income', 'saving:buffer', 'pay:pay']);
 });
 
 test('two payments of a twice-a-month bill in one import add up', () => {
@@ -162,4 +163,45 @@ test('imported income mentioning Vipps is filed as Vipps, other income as Other 
   other.incomeCategories = other.incomeCategories.filter((c) => c.id !== 'in-vipps');
   applyImport(other, [income('VIPPS*Ola')], () => 'x');
   assert.equal(other.transactions[0].categoryId, 'income');
+});
+
+test('regular pay in a bank statement records the day it came, and can be undone', () => {
+  const data = createEmptyData();
+  data.incomes = [{ id: 'nrc', name: 'NRC', amount: 32000_00, frequency: 'monthly', payDay: 15, payDate: '', payEarly: true, arrivals: [], since: '', aliases: [] }];
+  const rows = [
+    ['2026-12-14', 'NRC LØNN DESEMBER', '32 150,00'],
+    ['2026-12-16', 'Vipps*Kari', '250,00'],
+  ];
+  const mapping = { date: 0, description: 1, amount: 2, dateFormat: 'ymd', signMode: 'negative-is-spending', hasHeader: false };
+  const proposals = buildImport(rows, mapping, data);
+  assert.equal(proposals[0].action, 'pay');
+  assert.equal(proposals[0].due, '2026-12-15');
+  assert.ok(proposals[0].include);
+  assert.ok(/came early/.test(proposals[0].reason), proposals[0].reason);
+  assert.equal(proposals[1].action, 'income');
+  const receipt = applyImport(data, proposals.map((p) => ({ ...p, include: p.action === 'pay' })), () => 'id');
+  assert.deepEqual(data.incomes[0].arrivals, [{ due: '2026-12-15', date: '2026-12-14' }]);
+  assert.equal(data.transactions.length, 0, 'pay is not added as income a second time');
+  assert.equal(receipt.counts.pay, 1);
+  // Importing the same statement again: already recorded.
+  assert.equal(buildImport(rows, mapping, data)[0].include, false);
+  undoImport(data, receipt);
+  assert.deepEqual(data.incomes[0].arrivals, []);
+});
+
+test('pay from a new employer: by amount near payday, or chosen once and remembered', () => {
+  const data = createEmptyData();
+  data.incomes = [{ id: 'job', name: 'Salary', amount: 30000_00, frequency: 'monthly', payDay: 20, payDate: '', payEarly: true, arrivals: [], since: '', aliases: [] }];
+  const mapping = { date: 0, description: 1, amount: 2, dateFormat: 'ymd', signMode: 'negative-is-spending', hasHeader: false };
+  // Close to the usual amount, two days before the 20th: recognized.
+  assert.equal(buildImport([['2027-01-18', 'ACME AS', '29 500,00']], mapping, data)[0].action, 'pay');
+  // A different amount, so it isn't recognized: choose it once...
+  const [p] = buildImport([['2027-01-19', 'NEWCO NORGE AS', '41 000,00']], mapping, data);
+  assert.ok(p.action !== 'pay');
+  assert.ok(importChoices(p, data).some(([value]) => value === 'pay:job'));
+  retarget(p, 'pay:job', data);
+  applyImport(data, [p], () => 'id');
+  assert.equal(data.incomes[0].arrivals[0].date, '2027-01-19');
+  // ...and the next import remembers the bank text.
+  assert.equal(buildImport([['2027-02-18', 'NEWCO NORGE AS', '41 000,00']], mapping, data)[0].action, 'pay');
 });

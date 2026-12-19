@@ -2,14 +2,14 @@ import { h, icon } from '../dom.js';
 import { money, monthLabel, dateLabel, plural } from '../format.js';
 import {
   monthSummary, spendingByCategory, categoryAverages, addMonths, monthOf, upcomingPayments,
-  budgetRows, debtStats, insights, upcomingEvents, monthlySetAside, payPeriod, moneyActivity, addDays,
+  budgetRows, debtStats, insights, upcomingEvents, monthlySetAside, payPeriod, moneyActivity, addDays, payExpectedSoon,
 } from '../finance.js';
 import { categoryName } from '../store.js';
 import { barList, flowBar } from '../charts.js';
 import { card, cardWithActions, stat, callout, meter, empty, currencySelect } from './common.js';
 import { transactionDialog, openActivity } from './transactions.js';
 import { recordPaymentDialog } from './debts.js';
-import { incomeDialog } from './recurring.js';
+import { incomeDialog, payArrivedDialog, changePaydayDialog } from './recurring.js';
 import { activityRow, markBillPaid } from './activity.js';
 
 /**
@@ -22,6 +22,11 @@ function paydayPanel(ctx, period) {
   const over = period.left < 0;
   const line = (label, value, cls) => h('div', { class: 'row between' }, h('span', { class: 'muted' }, label), h('span', { class: ['num', cls] }, value));
   const tomorrow = addDays(today, 1) === period.end;
+  // Pay often comes a day or two early: one tap starts the new period from that day.
+  const due = payExpectedSoon(period.main, today);
+  const arrived = due ? h('div', { class: 'payday-early' },
+    h('span', { class: 'small' }, `Has your ${period.main.name} pay come early?`),
+    h('button', { type: 'button', class: 'btn btn-sm', onclick: () => payArrivedDialog(ctx, period.main.id, due) }, icon('check'), 'Pay arrived')) : null;
   return h('div', { class: ['payday', over && 'over'] },
     h('div', { class: 'payday-head' }, icon('calendar'), h('span', `Until payday · ${nextLabel}`)),
     h('div', { class: ['payday-value', over && 'neg'] }, over ? `${money(-period.left)} over` : `${money(period.left)} left`),
@@ -39,7 +44,10 @@ function paydayPanel(ctx, period) {
         period.debt ? line('Debt payments', `−${money(period.debt)}`) : null,
         period.savings ? line('Savings', `−${money(period.savings)}`) : null,
         line(`Spent since ${dateLabel(period.start)}`, `−${money(period.spending)}`),
-        h('div', { class: 'row between strong payday-total' }, h('span', 'Left until payday'), h('span', { class: ['num', over && 'neg'] }, money(period.left))))));
+        h('div', { class: 'row between strong payday-total' }, h('span', 'Left until payday'), h('span', { class: ['num', over && 'neg'] }, money(period.left))),
+        h('button', { type: 'button', class: 'link-btn small', onclick: () => changePaydayDialog(ctx, period.main.id) },
+          'New job or new payday? Change payday'))),
+    arrived);
 }
 
 function gettingStarted(ctx) {

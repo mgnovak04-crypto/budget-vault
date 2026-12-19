@@ -210,3 +210,22 @@ test('slugify can prefix income type ids and avoids ids in use', () => {
   assert.equal(slugify('Vipps', new Set(['in-vipps']), 'in-'), 'in-vipps-2');
   assert.equal(slugify('Rent', new Set(['rent'])), 'rent-2');
 });
+
+test('incomes keep the days pay arrived, a schedule start and learned bank texts; junk is dropped', () => {
+  const data = normalizeData({
+    incomes: [{
+      id: 'pay', name: 'NRC', amount: 32000_00, frequency: 'monthly', payDay: 15,
+      arrivals: [
+        { due: '2026-12-15', date: '2026-12-14' }, { due: '2026-12-15', date: '2026-12-13' }, // same payday: the last wins
+        { due: '2026-11-15', date: 'nope' }, { due: '2026-10-15', date: '2027-03-01' }, // bad date, too far apart
+      ],
+      since: '2027-02-20',
+      aliases: ['NRC  LØNN', 'nrc lønn'],
+    }],
+  });
+  const income = data.incomes[0];
+  assert.deepEqual(income.arrivals, [{ due: '2026-12-15', date: '2026-12-13' }]);
+  assert.equal(income.since, '2027-02-20');
+  assert.deepEqual(income.aliases, ['nrc lønn']);
+  assert.deepEqual(normalizeData({ incomes: [{ id: 'x', name: 'Old', amount: 100 }] }).incomes[0].arrivals, []);
+});

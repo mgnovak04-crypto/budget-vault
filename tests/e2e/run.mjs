@@ -238,12 +238,13 @@ async function main() {
       await page.click('button:has-text("Import CSV")');
       await (await chooser).setFiles(file);
       await openDialog(page).getByRole('button', { name: 'Review transactions' }).click();
-      await expectText(openDialog(page).locator('.import-summary'), /1 purchase, 1 bill paid, 1 debt payment · 2 skipped/, 'import summary');
+      await expectText(openDialog(page).locator('.import-summary'), /1 purchase, 1 bill paid, 1 debt payment, 1 payday · 1 skipped/, 'import summary');
+      await expectText(openDialog(page).locator('tr', { hasText: 'LØNN' }), /Salary pay arrived/, 'salary row records the payday');
       await expectText(openDialog(page).locator('tr', { hasText: 'HUSLEIE' }), /Marks Rent paid for December 2026/, 'rent row');
       await page.screenshot({ path: join(OUT, 'import-review.png') });
-      await openDialog(page).getByRole('button', { name: 'Import 3 rows' }).click();
+      await openDialog(page).getByRole('button', { name: 'Import 4 rows' }).click();
       const toast = await lastToast(page);
-      if (!/Imported: 1 purchase, 1 bill paid, 1 debt payment/.test(toast)) fail(`toast after import: ${toast}`);
+      if (!/Imported: 1 purchase, 1 bill paid, 1 debt payment, 1 payday/.test(toast)) fail(`toast after import: ${toast}`);
       // Rent paid on 30 November (for December) is listed under November: across all months.
       await page.selectOption('select[aria-label="Which months"]', 'all');
       const list = page.locator('.tx-group');
@@ -397,6 +398,34 @@ async function main() {
       await page.selectOption('select[aria-label="Show"]', '');
     });
 
+    await step('pay comes a day early: the pay period starts that day', async () => {
+      await go(page, 'dashboard');
+      // Monday 14 December, payday Tuesday the 15th: "Pay arrived" is offered.
+      await page.locator('.payday').screenshot({ path: join(OUT, 'computer-pay-arrived.png') });
+      await page.locator('.payday-early').getByRole('button', { name: 'Pay arrived' }).click();
+      await openDialog(page).waitFor();
+      if (await page.locator('input[aria-label="Day the pay arrived"]').inputValue() !== '2026-12-14') fail('should default to today');
+      await submitDialog(page, 'Pay arrived');
+      await expectText(page.locator('.payday-head'), /Until payday · Fri 15 Jan/, 'counts down to January');
+      await page.locator('.payday-math > summary').click();
+      await expectText(page.locator('.payday-math'), /Pay since 14 Dec.*32 000,00 kr/, 'the pay counted from the 14th');
+      if (await page.locator('.payday-early').count()) fail('"Pay arrived" should go once recorded');
+    });
+
+    await step('a new job paid on the 20th: change payday, the switch month is one period', async () => {
+      await go(page, 'dashboard');
+      await page.locator('.payday-math').getByRole('button', { name: /Change payday/ }).click();
+      await openDialog(page).waitFor();
+      await field(page, 'New payday').selectOption('20');
+      await field(page, 'First pay on the new day').selectOption('2027-01-20');
+      await field(page, 'Last pay on the old day').selectOption('2026-12-14');
+      await expectText(openDialog(page).locator('.field-hint').last(), /14 Dec to 20 Jan, then the 20th to the 20th/, 'preview');
+      await submitDialog(page, 'Change payday');
+      await expectText(page.locator('.payday-head'), /Until payday · Wed 20 Jan/, 'one longer period to the new payday');
+      await go(page, 'recurring');
+      await expectText(page.locator('table'), /Wed 20 Jan/, 'next payday in Bills & income');
+    });
+
     await step('choose your own debt payoff order', async () => {
       await go(page, 'debts');
       await page.click('button:has-text("Add debt")');
@@ -427,7 +456,7 @@ async function main() {
       const p = phone.page;
       await signIn(p);
       await unlock(p);
-      await expectText(p.locator('.payday'), /Until payday · Tue 15 Dec/, 'phone dashboard');
+      await expectText(p.locator('.payday'), /Until payday · Wed 20 Jan/, 'phone dashboard (the payday change synced)');
       await p.screenshot({ path: join(OUT, 'phone-dashboard.png'), fullPage: true });
       await p.locator('.fab').click();
       await openDialog(p).waitFor();
