@@ -1106,6 +1106,122 @@ export function forecastYear(data, { year, method = 'seasonal', inflationPct = 3
   };
 }
 
+// ---------- Next-month forecast ----------
+
+export const NEXT_MONTH_BASES = {
+  last: 'Last month',
+  current: 'This month so far',
+  avg3: '3-month average',
+};
+const PROJECT_FROM_DAY = 10; // "this month so far" is offered from this day of the month
+
+/**
+ * Forecasts next month from the month before it:
+ *   income   - each income's paydays that land next month (early-pay dates included),
+ *              plus planned extra income
+ *   bills    - the bills due next month, yearly and quarterly ones in their month
+ *   debt     - minimum payments on debts with a balance
+ *   savings  - your goals' monthly amounts
+ *   spending - each category as it was last month, or this month so far scaled up to
+ *              a whole month, or a 3-month average; a planned trip replaces its
+ *              category's amount
+ * Without a basis it uses this month once it is well along (day 20 on), else last month.
+ */
+export function forecastNextMonth(data, todayIso, { basis } = {}) {
+  const current = monthOf(todayIso);
+  const key = addMonths(current, 1);
+  const last = addMonths(current, -1);
+  const day = Number(todayIso.slice(8, 10));
+  const canProject = day >= PROJECT_FROM_DAY;
+  if (!(basis in NEXT_MONTH_BASES) || (basis === 'current' && !canProject)) basis = day >= 20 ? 'current' : 'last';
+  const scale = basis === 'current' ? daysInMonth(current) / day : 1;
+  const basisKey = basis === 'current' ? current : last;
+  const raw = basis === 'avg3'
+    ? categoryAverages(data.transactions, { endMonth: last, months: 3 }).byCategory
+    : spendingByCategory(data.transactions, basisKey);
+  const before = {};
+  const categories = {};
+  for (const [id, amount] of Object.entries(raw)) {
+    if (amount > 0) {
+      before[id] = amount;
+      categories[id] = Math.round(amount * scale);
+    }
+  }
+
+  const events = eventsInMonth(data, key);
+  let eventIncome = 0;
+  const planned = {};
+  for (const e of events) {
+    if (e.type === 'income') eventIncome += e.amount;
+    else planned[e.categoryId] = (planned[e.categoryId] || 0) + e.amount;
+  }
+  Object.assign(categories, planned); // a planned trip replaces that category's usual spending
+
+  const start = `${key}-01`;
+  const end = `${addMonths(key, 1)}-01`;
+  const incomes = data.incomes.map((i) => {
+    const paydays = hasPaySchedule(i) ? paydaysFor(i, start, end) : [];
+    return { id: i.id, name: i.name, paydays, amount: hasPaySchedule(i) ? paydays.length * i.amount : toMonthly(i.amount, i.frequency) };
+  }).filter((i) => i.amount > 0);
+  const month = Number(key.slice(5, 7));
+  const bills = data.bills.map((b) => ({ id: b.id, name: b.name, amount: billAmountInMonth(b, month), occasional: b.frequency === 'quarterly' || b.frequency === 'yearly' }))
+    .filter((b) => b.amount > 0);
+  const debts = data.debts.filter((d) => d.balance > 0 && d.minPayment > 0)
+    .map((d) => ({ id: d.id, name: d.name, amount: Math.min(d.balance, d.minPayment) }));
+
+  const rows = [...new Set([...Object.keys(categories), ...Object.keys(before)])].map((id) => ({
+    id,
+    before: before[id] || 0,
+    forecast: categories[id] || 0,
+    planned: id in planned,
+    budget: data.budgets[id] || 0,
+  })).filter((r) => r.forecast > 0 || r.before > 0)
+    .sort((a, b) => b.forecast - a.forecast || b.before - a.before || a.id.localeCompare(b.id));
+
+  const salary = sum(incomes, (i) => i.amount);
+  const income = salary + eventIncome;
+  const billTotal = sum(bills, (b) => b.amount);
+  const debt = sum(debts, (d) => d.amount);
+  const savings = savingsFor(data, key);
+  const spending = sum(rows, (r) => r.forecast);
+  const leftover = income - billTotal - debt - savings - spending;
+  const previous = monthSummary(data, basisKey === current ? current : last, todayIso);
+  return {
+    key,
+    basis,
+    basisKey,
+    lastKey: last,
+    currentKey: current,
+    basisMonths: basis === 'avg3' ? categoryAverages(data.transactions, { endMonth: last, months: 3 }).months : 1,
+    scale,
+    canProject,
+    hasHistory: Object.keys(before).length > 0,
+    incomes,
+    salary,
+    eventIncome,
+    income,
+    bills,
+    billTotal,
+    debts,
+    debt,
+    savings,
+    spending,
+    rows,
+    events,
+    leftover,
+    perDay: Math.floor(Math.max(0, leftover) / daysInMonth(key)),
+    previous: {
+      key: previous.key,
+      income: previous.income,
+      bills: previous.bills,
+      debt: previous.debt,
+      savings: previous.savings,
+      spending: basis === 'current' ? previous.projectedSpending : previous.spending,
+      leftover: basis === 'current' ? previous.projectedLeftover : previous.leftover,
+    },
+  };
+}
+
 /** Planned vs actual spending per category, year to date (uses month-by-month plans when saved). */
 export function planVsActual(data, plan, todayIso) {
   const currentKey = monthOf(todayIso);

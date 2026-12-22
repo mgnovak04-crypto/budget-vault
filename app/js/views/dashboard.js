@@ -1,8 +1,9 @@
 import { h, icon } from '../dom.js';
-import { money, monthLabel, dateLabel, plural } from '../format.js';
+import { money, monthLabel, monthName, dateLabel, plural } from '../format.js';
 import {
   monthSummary, spendingByCategory, categoryAverages, addMonths, monthOf, upcomingPayments,
   budgetRows, debtStats, insights, upcomingEvents, monthlySetAside, payPeriod, moneyActivity, addDays, payExpectedSoon,
+  forecastNextMonth,
 } from '../finance.js';
 import { categoryName } from '../store.js';
 import { barList, flowBar } from '../charts.js';
@@ -216,6 +217,20 @@ export function dashboardView(ctx) {
         h('span', { class: ['num', 'strong', u.event.type === 'income' ? 'pos' : ''] }, `${u.event.type === 'income' ? '+' : ''}${money(u.event.amount, { whole: true })}`))))
       : h('p', { class: 'muted small' }, 'Add your next trip, Christmas, or holiday pay so the expensive months never surprise you.'));
 
+  // ---- Next month at a glance ----
+  const next = forecastNextMonth(data, today);
+  const nextName = monthName(next.key, { short: false });
+  const nextRow = (label, value, cls) => h('div', { class: 'list-item' },
+    h('div', { class: 'grow' }, h('div', { class: 'title' }, label)),
+    h('span', { class: ['num', 'strong', cls] }, money(value, { whole: true })));
+  const nextCard = cardWithActions(`${nextName} forecast`, next.basis === 'current' ? `From ${monthName(next.basisKey, { short: false })} so far, plus what's due` : `From ${monthName(next.basisKey, { short: false })}, plus what's due`,
+    h('a', { class: 'btn btn-sm', href: '#/nextmonth' }, 'See forecast'),
+    h('div', { class: 'list' },
+      nextRow('Coming in', next.income, 'pos'),
+      nextRow('Bills, debt & savings', next.billTotal + next.debt + next.savings),
+      nextRow('Day-to-day spending', next.spending),
+      nextRow('Left over', next.leftover, next.leftover < 0 ? 'neg' : '')));
+
   return h('div', { class: 'stack-lg' },
     gettingStarted(ctx),
     hero,
@@ -223,5 +238,5 @@ export function dashboardView(ctx) {
     insightsCard,
     h('div', { class: 'grid-2' }, billsCard, recentCard),
     h('div', { class: 'grid-2' }, spendingCard, budgetsCard),
-    eventsCard);
+    h('div', { class: 'grid-2' }, eventsCard, nextCard));
 }

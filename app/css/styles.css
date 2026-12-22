@@ -1173,3 +1173,11 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
   .budgets-table .badge { display: none; }
   .budgets-table td, .budgets-table th { padding-left: 4px; padding-right: 4px; }
 }
+
+/* Next-month forecast */
+.forecast-list { list-style: none; margin: 0; padding: 0; }
+.forecast-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+.forecast-line:last-child { border-bottom: 0; }
+.forecast-line .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.forecast-changes { margin: 0; padding-left: 1.2em; }
+.forecast-changes li { margin: 4px 0; }
