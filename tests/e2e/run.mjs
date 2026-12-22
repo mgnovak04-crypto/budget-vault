@@ -114,6 +114,12 @@ async function expectText(locator, pattern, what) {
   }
 }
 
+/** A money amount shown on the page, in whole kroner ("19 053 kr" -> 19053). */
+async function krIn(locator) {
+  const text = clean(await locator.textContent());
+  return Number(text.replace(/,\d\d/, '').replace(/[^\d-]/g, ''));
+}
+
 async function lastToast(page) {
   const toast = page.locator('.toast').last();
   await toast.waitFor({ timeout: 5000 });
@@ -536,6 +542,72 @@ async function main() {
       await expectText(page.locator('.toast').last(), /Budgets set from January/, 'budgets saved');
       await go(page, 'dashboard');
       await expectText(page.locator('section.card', { hasText: 'January forecast' }), /Left over/, 'dashboard card');
+    });
+
+    await step('the forecast follows changes made on other pages and on the phone', async () => {
+      const goingOutCard = () => page.locator('section.card', { has: page.locator('h2', { hasText: /^Going out$/ }) });
+      const row = (name) => goingOutCard().locator('li', { has: page.locator('span.strong', { hasText: new RegExp(`^${name}$`) }) }).locator('.num');
+      const read = async () => ({
+        bills: await krIn(row('Bills')),
+        debt: await krIn(row('Debt payments')),
+        savings: (await row('Savings').count()) ? await krIn(row('Savings')) : 0,
+        spending: await krIn(row('Day-to-day spending')),
+        total: await krIn(goingOutCard().locator('li', { hasText: 'Total going out' }).locator('.num')),
+      });
+      const consistent = (v, what) => {
+        if (v.total !== v.bills + v.debt + v.savings + v.spending) fail(`${what}: Going out total ${v.total} isn't the sum of its lines ${JSON.stringify(v)}`);
+      };
+      await go(page, 'nextmonth');
+      const before = await read();
+      consistent(before, 'at the start');
+
+      await go(page, 'recurring');
+      await page.click('button:has-text("Add bill")');
+      await field(page, 'Name').fill('Gym');
+      await field(page, 'Amount').fill('400');
+      await field(page, 'Due day').selectOption('5');
+      await submitDialog(page, 'Add bill');
+      await go(page, 'debts');
+      await page.click('button:has-text("Add debt")');
+      await field(page, 'Name').fill('Phone');
+      await field(page, 'Current balance').fill('3000');
+      await field(page, 'Interest rate (APR %)').fill('0');
+      await field(page, 'Minimum monthly payment').fill('300');
+      await submitDialog(page, 'Add debt');
+      await go(page, 'goals');
+      await page.click('button:has-text("New goal")');
+      await field(page, 'Name').fill('Summer');
+      await field(page, 'Target amount').fill('10000');
+      await field(page, 'Plan to save per month').fill('1000');
+      await submitDialog(page, 'Create goal');
+
+      await go(page, 'nextmonth');
+      const after = await read();
+      consistent(after, 'after the changes');
+      if (after.bills !== before.bills + 400) fail(`a new 400 kr bill should add 400 to Bills: ${before.bills} -> ${after.bills}`);
+      if (after.debt !== before.debt + 300) fail(`a new debt's 300 kr minimum should add 300: ${before.debt} -> ${after.debt}`);
+      if (after.savings !== before.savings + 1000) fail(`a new goal's 1 000 kr a month should add 1 000: ${before.savings} -> ${after.savings}`);
+      await expectText(page.locator('section.card', { hasText: 'Bills, debt & savings' }).last(), /Gym.*Phone.*To pay out in January/s, 'the itemised list too');
+
+      // A purchase on the phone shows up while the forecast is open on the computer.
+      const p = phone.page;
+      await go(p, 'dashboard');
+      await p.locator('.fab').click();
+      await openDialog(p).waitFor();
+      await p.fill('input[aria-label=Amount]', '1000');
+      await openDialog(p).locator('.chip-pick', { hasText: 'REMA 1000' }).click();
+      await submitDialog(p, 'Add');
+      await p.waitForFunction(() => /Saved/.test(document.querySelector('.save-status')?.textContent || ''), null, { timeout: 15000 });
+      const deadline = Date.now() + 20000;
+      let live = await read();
+      while (live.spending <= after.spending) {
+        if (Date.now() > deadline) fail('the phone\'s purchase never reached the open forecast');
+        await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // as when switching back to the app
+        await page.waitForTimeout(700);
+        live = await read();
+      }
+      consistent(live, 'after the phone\'s purchase');
+      if (live.total <= after.total) fail('Going out should grow with the new purchase');
     });
 
     if (problems.length) fail(`script errors:\n  ${problems.join('\n  ')}`);
