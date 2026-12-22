@@ -1179,5 +1179,10 @@ dialog::backdrop { background: rgba(10, 12, 14, 0.5); }
 .forecast-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); }
 .forecast-line:last-child { border-bottom: 0; }
 .forecast-line .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.forecast-group { padding: 14px 0 2px; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.forecast-group:first-child { padding-top: 0; }
+.forecast-subtotal { font-weight: 600; }
+.forecast-total { font-weight: 700; font-size: 1.05rem; border-top: 2px solid currentColor; margin-top: 10px; padding-top: 12px; }
+.forecast-note { padding-top: 6px; }
 .forecast-changes { margin: 0; padding-left: 1.2em; }
 .forecast-changes li { margin: 4px 0; }

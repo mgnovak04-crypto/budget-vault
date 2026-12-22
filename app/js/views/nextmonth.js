@@ -77,10 +77,21 @@ export function nextMonthView(ctx) {
     f.incomes.map((i) => line(i.name, i.paydays.length ? `Paid ${i.paydays.map((d) => dateLabel(d, { weekday: true })).join(', ')}` : 'No payday set, counted as a monthly amount', i.amount)),
     f.events.filter((e) => e.type === 'income').map((e) => line(e.name, 'Planned', e.amount)),
     f.income ? null : h('li', { class: 'muted small' }, `No income due in ${next}.`));
+  const subtotal = (label, amount) => h('li', { class: 'forecast-line forecast-subtotal' },
+    h('span', {}, label), h('span', { class: 'num' }, whole(amount)));
+  const group = (title, items, total) => (items.length ? [
+    h('li', { class: 'forecast-group' }, title),
+    ...items,
+    subtotal(`Total ${title.toLowerCase()}`, total),
+  ] : []);
   const outList = h('ul', { class: 'forecast-list' },
-    f.bills.map((b) => line(b.name, null, b.amount, b.occasional ? h('span', { class: 'badge badge-accent', style: { marginLeft: '6px' } }, 'Due this month') : null)),
-    f.debts.map((d) => line(d.name, 'Minimum payment', d.amount)),
-    f.savings ? line('Savings goals', 'Planned monthly amounts', f.savings) : null,
+    group('Bills', f.bills.map((b) => line(b.name, null, b.amount, b.occasional ? h('span', { class: 'badge badge-accent', style: { marginLeft: '6px' } }, 'Due this month') : null)), f.billTotal),
+    group('Debt payments', f.debts.map((d) => line(d.name, 'Minimum payment', d.amount)), f.debt),
+    f.savings ? group('Savings', [line('Savings goals', 'Planned monthly amounts', f.savings)], f.savings) : null,
+    committed ? h('li', { class: 'forecast-line forecast-total' },
+      h('span', {}, `To pay out in ${next}`), h('span', { class: 'num' }, whole(committed))) : null,
+    committed ? h('li', { class: 'tiny muted forecast-note' },
+      `With ${whole(f.spending)} of day-to-day spending, about ${whole(committed + f.spending)} goes out in ${next}.`) : null,
     committed ? null : h('li', { class: 'muted small' }, 'No bills, debts or savings set up.'));
 
   // ---- Spending by category ----
