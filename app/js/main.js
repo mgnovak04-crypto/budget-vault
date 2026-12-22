@@ -23,6 +23,7 @@ import { payoffView } from './views/payoff.js';
 import { goalsView } from './views/goals.js';
 import { reportsView } from './views/reports.js';
 import { planView } from './views/plan.js';
+import { nextMonthView } from './views/nextmonth.js';
 import { eventsView } from './views/events.js';
 import { networthView } from './views/networth.js';
 import { settingsView } from './views/settings.js';
@@ -47,6 +48,7 @@ const ROUTES = [
   { section: 'Plan ahead' },
   { id: 'goals', title: 'Savings goals', icon: 'target', view: goalsView },
   { id: 'events', title: 'Trips & holidays', icon: 'plane', view: eventsView },
+  { id: 'nextmonth', title: 'Next-month forecast', icon: 'sparkle', view: nextMonthView },
   { id: 'plan', title: 'Next-year forecast', icon: 'calendar', view: planView },
   { id: 'reports', title: 'Reports & health', icon: 'bar', view: reportsView },
   { id: 'networth', title: 'Net worth', icon: 'wallet', view: networthView },

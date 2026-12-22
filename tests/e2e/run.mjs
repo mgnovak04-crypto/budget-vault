@@ -29,7 +29,7 @@ const PASSWORD = 'correct horse battery staple 42';
 // Monday 14 December 2026: payday (the 15th) is tomorrow, and 15 November was a
 // Sunday, so November's pay came on Friday the 13th.
 const NOW = new Date('2026-12-14T12:00:00+01:00');
-const ROUTES = ['dashboard', 'transactions', 'recurring', 'budgets', 'debts', 'payoff', 'goals', 'events', 'plan', 'reports', 'networth', 'settings'];
+const ROUTES = ['dashboard', 'transactions', 'recurring', 'budgets', 'debts', 'payoff', 'goals', 'events', 'nextmonth', 'plan', 'reports', 'networth', 'settings'];
 
 const problems = [];
 let current = 'starting';
@@ -513,6 +513,25 @@ async function main() {
       await openDialog(p).getByRole('button', { name: 'Split across categories' }).click();
       await p.screenshot({ path: join(OUT, 'phone-split.png') });
       await openDialog(p).getByRole('button', { name: 'Cancel', exact: true }).click();
+    });
+
+    await step('next month\'s forecast: from last month, or this month so far', async () => {
+      await go(page, 'nextmonth');
+      await expectText(page.locator('h2').first(), /Forecast for January 2027/, 'heading');
+      await expectText(page.locator('.callout', { hasText: 'No spending recorded' }), /No spending recorded for November/, 'nothing was spent in November');
+      await page.getByLabel('Base spending on').selectOption('current');
+      const coming = page.locator('section.card', { hasText: 'Coming in' }).last();
+      await expectText(coming, /Paid Wed 20 Jan/, 'the new payday');
+      await expectText(page.locator('section.card', { hasText: 'Bills, debt & savings' }).last(), /Minimum payment/, 'the card debt');
+      const spending = page.locator('section.card', { hasText: 'Day-to-day spending by category' });
+      await expectText(spending.locator('thead'), /Dec so far/, 'this month so far, scaled up');
+      await expectText(spending.locator('tfoot'), /Total/, 'categories are listed');
+      await page.screenshot({ path: join(OUT, 'computer-next-month.png'), fullPage: true });
+      await spending.getByRole('button', { name: 'Use as my monthly budgets' }).click();
+      await page.getByRole('button', { name: 'Set budgets' }).click();
+      await expectText(page.locator('.toast').last(), /Budgets set from January/, 'budgets saved');
+      await go(page, 'dashboard');
+      await expectText(page.locator('section.card', { hasText: 'January forecast' }), /Left over/, 'dashboard card');
     });
 
     if (problems.length) fail(`script errors:\n  ${problems.join('\n  ')}`);

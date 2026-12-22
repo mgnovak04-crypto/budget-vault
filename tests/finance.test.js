@@ -5,7 +5,7 @@ import {
   planVsActual, needsWantsSavings, yearReview, debtStats, savingsFor, goalProgress, insights, easterSunday,
   eventsInMonth, upcomingEvents, monthlySetAside, seasonalSpikes, detectRecurringCharges, netWorth, healthCheck,
   payDates, payPeriod, paydaysFor, paydayDueFor, payExpectedSoon, recordPayArrival, arrivalsAfterScheduleChange, weekday, daysBetween, billPayment, billCostInMonth, moneyActivity, activityTotals,
-  scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay, budgetRows, carriedInto,
+  scheduledPayments, frequentMerchants, frequentCategories, toPaySoon, billMonthToPay, budgetRows, carriedInto, forecastNextMonth,
 } from '../app/js/finance.js';
 import { createEmptyData } from '../app/js/store.js';
 import { pieSlices } from '../app/js/charts.js';
@@ -699,4 +699,72 @@ test('a new job paid on the 20th: one longer period from the last old pay to the
   recordPayArrival(changed, '2027-03-19', '2027-03-17');
   assert.equal(payPeriod(data, '2027-03-17').start, '2027-03-17');
   assert.equal(payPeriod(data, '2027-03-17').end, '2027-04-20');
+});
+
+test('next month is forecast from last month, with the bills, paydays and trips due then', () => {
+  const data = createEmptyData();
+  data.incomes.push(salary(), { id: 'side', name: 'Tutoring', amount: 2_000_00, frequency: 'monthly' });
+  data.bills.push(bill('Rent', 12_000_00, 'monthly'), bill('Car insurance', 7_800_00, 'yearly', 1, 'insurance'), bill('Water', 900_00, 'quarterly', 2));
+  data.debts.push(debt('card', 600_00, 0, 1_000_00), debt('paid off', 0, 0, 500_00));
+  data.goals.push({ id: 'g', name: 'Buffer', target: 50_000_00, monthly: 1_500_00, targetDate: null, contributions: [] });
+  data.budgets.groceries = 4_000_00;
+  data.transactions.push(
+    tx('2026-11-03', 4_500_00), tx('2026-11-20', 300_00, 'dining'), tx('2026-11-22', 100_00, 'dining'),
+    tx('2026-11-25', 2_000_00, 'travel'), tx('2026-11-26', 500_00, 'gifts', 'income'),
+    tx('2026-10-05', 3_000_00), tx('2026-09-05', 3_000_00),
+    tx('2026-12-02', 1_100_00), tx('2026-12-09', 1_100_00),
+  );
+  data.events.push(event('Ski trip', 1, 6_000_00));
+
+  const f = forecastNextMonth(data, '2026-12-14', {});
+  assert.equal(f.key, '2027-01');
+  assert.equal(f.basis, 'last', 'mid-month, last month is the starting point');
+  assert.equal(f.basisKey, '2026-11');
+  assert.deepEqual(f.incomes.find((i) => i.id === 'pay').paydays, ['2027-01-15']);
+  assert.equal(f.salary, 32_000_00 + 2_000_00, 'income without a payday counts its monthly amount');
+  assert.equal(f.billTotal, 12_000_00 + 7_800_00, 'yearly insurance is due in January; quarterly water is not');
+  assert.ok(f.bills.find((b) => b.id === 'Car insurance').occasional);
+  assert.equal(f.debt, 600_00, 'a debt nearly paid off needs only its balance; a cleared one nothing');
+  assert.equal(f.savings, 1_500_00);
+  const row = (id) => f.rows.find((r) => r.id === id);
+  assert.equal(row('groceries').forecast, 4_500_00);
+  assert.equal(row('groceries').budget, 4_000_00);
+  assert.equal(row('dining').forecast, 400_00);
+  assert.equal(row('travel').forecast, 6_000_00, 'the planned trip replaces last month\'s travel');
+  assert.ok(row('travel').planned);
+  assert.equal(row('travel').before, 2_000_00);
+  assert.equal(f.rows[0].id, 'travel', 'biggest first');
+  assert.equal(f.spending, 4_500_00 + 400_00 + 6_000_00);
+  assert.equal(f.leftover, 34_000_00 - 19_800_00 - 600_00 - 1_500_00 - 10_900_00);
+  assert.equal(f.previous.key, '2026-11');
+  assert.equal(f.previous.spending, 6_900_00);
+
+  const projected = forecastNextMonth(data, '2026-12-14', { basis: 'current' });
+  assert.equal(projected.basis, 'current');
+  assert.equal(projected.rows.find((r) => r.id === 'groceries').forecast, Math.round(2_200_00 * 31 / 14), 'this month so far, scaled to 31 days');
+  assert.equal(forecastNextMonth(data, '2026-12-05', { basis: 'current' }).basis, 'last', 'too early in the month to scale up');
+  assert.equal(forecastNextMonth(data, '2026-12-22', {}).basis, 'current', 'late in the month, this month is used');
+
+  const average = forecastNextMonth(data, '2026-12-14', { basis: 'avg3' });
+  assert.equal(average.basisMonths, 3);
+  assert.equal(average.rows.find((r) => r.id === 'groceries').forecast, Math.round((4_500_00 + 3_000_00 + 3_000_00) / 3));
+
+  const empty = forecastNextMonth(createEmptyData(), '2026-12-14', {});
+  assert.equal(empty.hasHistory, false);
+  assert.equal(empty.leftover, 0);
+});
+
+test('next month counts pay that arrives early and every payday that month', () => {
+  const data = createEmptyData();
+  data.incomes.push(salary(), { id: 'wk', name: 'Shifts', amount: 1_000_00, frequency: 'biweekly', payDate: '2027-04-02' });
+  // 15 May 2027 is a Saturday, so it is paid Friday 14 May; shifts pay on 14 and 28 May.
+  const may = forecastNextMonth(data, '2027-04-14', {});
+  assert.deepEqual(may.incomes.find((i) => i.id === 'pay').paydays, ['2027-05-14']);
+  assert.deepEqual(may.incomes.find((i) => i.id === 'wk').paydays, ['2027-05-14', '2027-05-28']);
+  // April has three biweekly paydays, and a recorded early arrival moves the salary date.
+  recordPayArrival(data.incomes[0], '2027-04-15', '2027-04-13');
+  const april = forecastNextMonth(data, '2027-03-10', {});
+  assert.deepEqual(april.incomes.find((i) => i.id === 'pay').paydays, ['2027-04-13']);
+  assert.equal(april.incomes.find((i) => i.id === 'wk').amount, 3_000_00);
+  assert.equal(april.income, 32_000_00 + 3_000_00);
 });
