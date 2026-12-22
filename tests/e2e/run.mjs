@@ -523,6 +523,8 @@ async function main() {
       const coming = page.locator('section.card', { hasText: 'Coming in' }).last();
       await expectText(coming, /Paid Wed 20 Jan/, 'the new payday');
       await expectText(page.locator('section.card', { hasText: 'Bills, debt & savings' }).last(), /Minimum payment/, 'the card debt');
+      const goingOut = page.locator('section.card', { has: page.locator('h2', { hasText: /^Going out$/ }) });
+      await expectText(goingOut, /Bills.*Debt payments.*Day-to-day spending.*Total going out.*Left over/s, 'going out under coming in');
       const payOut = page.locator('section.card', { hasText: 'Bills, debt & savings' }).last();
       await expectText(payOut, /Total bills.*Total debt payments.*To pay out in January/s, 'subtotals and a total');
       const spending = page.locator('section.card', { hasText: 'Day-to-day spending by category' });

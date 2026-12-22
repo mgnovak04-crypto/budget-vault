@@ -90,9 +90,18 @@ export function nextMonthView(ctx) {
     f.savings ? group('Savings', [line('Savings goals', 'Planned monthly amounts', f.savings)], f.savings) : null,
     committed ? h('li', { class: 'forecast-line forecast-total' },
       h('span', {}, `To pay out in ${next}`), h('span', { class: 'num' }, whole(committed))) : null,
-    committed ? h('li', { class: 'tiny muted forecast-note' },
-      `With ${whole(f.spending)} of day-to-day spending, about ${whole(committed + f.spending)} goes out in ${next}.`) : null,
     committed ? null : h('li', { class: 'muted small' }, 'No bills, debts or savings set up.'));
+
+  // ---- Going out: the totals of the sections below, so the two always agree ----
+  const goingOut = committed + f.spending;
+  const goingOutList = h('ul', { class: 'forecast-list' },
+    line('Bills', `${f.bills.length} due in ${next}`, f.billTotal),
+    line('Debt payments', f.debts.length ? 'Minimum payments' : 'No debts to pay', f.debt),
+    f.savings ? line('Savings', 'Planned for your goals', f.savings) : null,
+    line('Day-to-day spending', 'Forecast by category', f.spending),
+    h('li', { class: 'forecast-line forecast-total' }, h('span', {}, 'Total going out'), h('span', { class: 'num' }, whole(goingOut))),
+    h('li', { class: 'forecast-line forecast-subtotal' },
+      h('span', {}, 'Left over'), h('span', { class: ['num', f.leftover < 0 ? 'neg' : 'pos'] }, whole(f.income - goingOut))));
 
   // ---- Spending by category ----
   const table = f.rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
@@ -134,7 +143,9 @@ export function nextMonthView(ctx) {
     verdict,
     changes.length ? card(`What's different in ${next}`, null, h('ul', { class: 'forecast-changes' }, changes.map((c) => h('li', c)))) : null,
     h('div', { class: 'grid-2' },
-      card('Coming in', `${whole(f.income)} in ${next}`, incomeList),
+      h('div', { class: 'stack-lg' },
+        card('Coming in', `${whole(f.income)} in ${next}`, incomeList),
+        card('Going out', `${whole(goingOut)} in ${next}`, goingOutList)),
       card('Bills, debt & savings', `${whole(committed)} in ${next}`, outList)),
     card('Day-to-day spending by category', `${whole(f.spending)} forecast for ${next}. Red budgets are ones the forecast goes over.`, table,
       f.rows.length ? h('div', { class: 'row', style: { marginTop: '14px' } },
